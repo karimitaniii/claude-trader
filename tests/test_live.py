@@ -109,6 +109,7 @@ def test_dry_run_plans_but_submits_nothing(monkeypatch):
     live.run(b, submit=False, now=datetime(2026, 11, 24, 12, 0, tzinfo=live.ET))
     kinds = [e["kind"] for e in events(live.LOG_DIR)]
     assert "dry_run" in kinds and "order_submitted" not in kinds
+    assert alerts() == []  # complete data warns about nothing
     assert b.submitted == []
     assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None
 
@@ -159,12 +160,170 @@ def test_unpriced_member_aborts_without_orders(monkeypatch):
 def test_unpriced_target_aborts_without_orders(monkeypatch):
     fake_market(monkeypatch)
     # every target lacks a real price on the last bar, e.g. it left the index after the signal day
-    monkeypatch.setattr(live, "unpriced_symbols", lambda symbols, day: sorted(symbols))
+    last_bar = pd.Timestamp("2026-11-23")
+    monkeypatch.setattr(live, "unpriced_symbols", lambda symbols, day: sorted(symbols) if day == last_bar else [])
     b = PaperSimBroker()
     live.run(b, submit=True, now=datetime(2026, 11, 24, 12, 0, tzinfo=live.ET))
     assert b.submitted == []
     assert any(e["kind"] == "alert" and "for target" in e["message"] for e in events(live.LOG_DIR))
     assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None
+
+
+def unpriced_in(monkeypatch, close, blanks, joined={}):
+    """A market where `blanks` {symbol: [days]} have no real price and `joined` {symbol: day} became members that day."""
+    raw = close.copy()
+    for symbol, days in blanks.items():
+        raw.loc[days, symbol] = np.nan
+    eligible = pd.DataFrame(True, index=close.index, columns=close.columns)
+    for symbol, day in joined.items():
+        eligible.loc[eligible.index < day, symbol] = False
+    monkeypatch.setattr(live, "load_universe", lambda kind, refresh: (close, eligible))
+    monkeypatch.setattr(live, "unpriced_symbols", lambda syms, day: [s for s in syms if pd.isna(raw.at[day, s])])
+    return eligible
+
+
+def lookback_and_skip(close):  # the two closes momentum divides (fake PARAMS), for the 10-30 signal
+    signal = close.index.get_loc(pd.Timestamp("2026-10-30"))
+    return close.index[signal - 126], close.index[signal - 21]
+
+
+def history_alerts():
+    return [m for m in alerts() if "momentum history" in m]
+
+
+@pytest.mark.parametrize("submit", [True, False])
+@pytest.mark.parametrize("which", [0, 1])  # the lookback day, the skip day
+def test_member_unpriced_on_a_momentum_day_aborts(monkeypatch, which, submit):
+    close = fake_market(monkeypatch)
+    day = lookback_and_skip(close)[which]
+    unpriced_in(monkeypatch, close, {"A": [day]}, joined={"A": day})  # a member from that very day
+    b = PaperSimBroker()
+    live.run(b, submit=submit, now=NOON)
+    assert b.submitted == []
+    assert not any(e["kind"] == "planned_order" for e in events(live.LOG_DIR))
+    (message,) = history_alerts()
+    assert "aborting" in message and f"{{'{day.date()}': ['A']}}" in message
+    assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None
+
+
+@pytest.mark.parametrize("submit", [True, False])
+def test_later_joiner_without_history_warns_but_still_trades(monkeypatch, submit):
+    close = fake_market(monkeypatch)
+    start, skip = lookback_and_skip(close)
+    unpriced_in(monkeypatch, close, {"A": [start, skip], "B": [start]},
+                joined={"A": pd.Timestamp("2026-10-30"), "B": start + pd.Timedelta(days=1)})
+    b = PaperSimBroker()
+    live.run(b, submit=submit, now=NOON)
+    assert len(b.submitted) == (3 if submit else 0)
+    log = events(live.LOG_DIR)
+    (warned,) = [i for i, e in enumerate(log) if e["kind"] == "alert"]
+    assert "Not aborting" in log[warned]["message"] and "before submitting" not in log[warned]["message"]
+    assert f"{{'{start.date()}': ['A', 'B'], '{skip.date()}': ['A']}}" in log[warned]["message"]
+    assert warned < next(i for i, e in enumerate(log) if e["kind"] == "planned_order")
+
+
+def test_gap_aborts_even_beside_later_joiners(monkeypatch):
+    close = fake_market(monkeypatch)
+    start, skip = lookback_and_skip(close)
+    later = pd.Timedelta(days=1)
+    unpriced_in(monkeypatch, close, {"A": [start], "B": [skip], "C": [skip]},
+                joined={"A": start + later, "C": skip + later})  # only B is a real gap, on the second day
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert b.submitted == []
+    (message,) = history_alerts()
+    assert "aborting" in message and f"{{'{skip.date()}': ['B']}}" in message
+
+
+def test_non_member_without_history_is_ignored(monkeypatch):
+    close = fake_market(monkeypatch)
+    eligible = unpriced_in(monkeypatch, close, {"A": list(lookback_and_skip(close))})
+    eligible.loc[:"2026-10-30", "A"] = False  # not a member on the signal day; joining later does not count
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    assert alerts() == []
+
+
+def test_history_warning_is_logged_even_without_a_signal(monkeypatch):
+    close = fake_market(monkeypatch)
+    start, _ = lookback_and_skip(close)
+    close.loc[:start] = np.nan  # every name newly listed: nothing can be scored
+    unpriced_in(monkeypatch, close, {}, joined={s: start + pd.Timedelta(days=1) for s in close})
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    first, second = alerts()
+    assert "momentum history" in first and "no valid signal" in second
+
+
+def test_history_shorter_than_the_lookback_is_no_signal_not_a_crash(monkeypatch):
+    fake_market(monkeypatch)
+    monkeypatch.setitem(live.PARAMS, "lookback", 1000)
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    assert alerts() == ["no valid signal on 2026-10-30"]
+
+
+@pytest.mark.parametrize("submit", [True, False])
+@pytest.mark.parametrize("short, before_signal, runs", [  # which download lacks the rows, counted from 10-30
+    ("stocks", [55], False),
+    ("stocks", [126], False),     # the lookback day itself
+    ("stocks", [0], False),       # the month-end row: 10-29 would pass for the signal day
+    ("stocks", [-5], False),      # after the signal day
+    ("QQQ", [126], False),
+    ("QQQ", [80, 55], False),     # every date is listed
+    ("QQQ", [127], True),         # older than the lookback: no score uses it
+])
+def test_trading_days_must_match_the_benchmark(monkeypatch, short, before_signal, runs, submit):
+    close = fake_market(monkeypatch)
+    bench = live.load_prices(["QQQ"], refresh=True)
+    signal = close.index.get_loc(pd.Timestamp("2026-10-30"))
+    days = close.index[[signal - n for n in before_signal]]
+    if short == "stocks":
+        close = close.drop(days)
+        eligible = pd.DataFrame(True, index=close.index, columns=close.columns)
+        monkeypatch.setattr(live, "load_universe", lambda kind, refresh: (close, eligible))
+    else:
+        monkeypatch.setattr(live, "load_prices", lambda tickers, refresh: bench.drop(days))
+    b = PaperSimBroker()
+    live.run(b, submit=submit, now=NOON)
+    assert bool(b.submitted) is (runs and submit)
+    assert any(e["kind"] == "planned_order" for e in events(live.LOG_DIR)) is runs
+    other = "QQQ" if short == "stocks" else "stocks"
+    listed = f"{{'only in {other}': {[str(d.date()) for d in days]}}}"  # says which download has the extra dates
+    assert any("trading days differ" in m and listed in m for m in alerts()) is not runs
+    assert (json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None) is not (runs and submit)
+
+
+@pytest.mark.parametrize("repeated", ["stocks", "QQQ"])
+@pytest.mark.parametrize("before_signal", [0, 60])
+def test_repeated_date_aborts_without_orders(monkeypatch, repeated, before_signal):
+    close = fake_market(monkeypatch)
+    bench = live.load_prices(["QQQ"], refresh=True)
+    day = close.index[close.index.get_loc(pd.Timestamp("2026-10-30")) - before_signal]
+    if repeated == "stocks":
+        close = pd.concat([close, close.loc[[day]]]).sort_index()
+        eligible = pd.DataFrame(True, index=close.index, columns=close.columns)
+        monkeypatch.setattr(live, "load_universe", lambda kind, refresh: (close, eligible))
+    else:
+        monkeypatch.setattr(live, "load_prices", lambda tickers, refresh: pd.concat([bench, bench.loc[[day]]]).sort_index())
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert b.submitted == []
+    (message,) = alerts()
+    assert f"{{'repeated in {repeated}': ['{day.date()}']}}" in message and "aborting" in message
+
+
+def test_short_stock_download_names_the_days_it_lacks(monkeypatch):
+    close = fake_market(monkeypatch)
+    signal = close.index.get_loc(pd.Timestamp("2026-10-30"))
+    cut = close.iloc[signal - 100:]  # fewer rows than the lookback
+    eligible = pd.DataFrame(True, index=cut.index, columns=cut.columns)
+    monkeypatch.setattr(live, "load_universe", lambda kind, refresh: (cut, eligible))
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    (message,) = alerts()
+    assert "only in QQQ" in message and str(close.index[signal - 126].date()) in message
+
+
+def test_day_check_clamps_to_the_first_row_when_history_is_short():
+    idx = pd.bdate_range("2026-01-01", periods=10)  # shorter than the real lookback
+    assert live.mismatched_days(idx, idx.drop(idx[1]), idx[-1]) == {"only in stocks": [str(idx[1].date())]}
 
 
 def test_no_prior_month_data_aborts_without_orders(monkeypatch):

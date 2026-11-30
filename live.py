@@ -16,7 +16,9 @@ Each run:
   4. refreshes prices and drops today's (incomplete) bar, so decisions use the last close only;
      aborts on stale prices or a short or out-of-date QQQ history,
   5. if no rebalance is recorded for this month: targets from the previous month-end close (same as
-     the backtest), passed through the risk layer, turned into whole-share market-on-close orders.
+     the backtest), passed through the risk layer, turned into whole-share market-on-close orders; aborts if
+     stock and QQQ trading days differ from the momentum lookback day on or either repeats a date, or if a member
+     lacks a price on a momentum day when it was already a member; alerts (without aborting) if it joined later.
 
 Everything goes to logs/YYYY-MM-DD.jsonl; alerts are also printed to stderr.
 """
@@ -187,6 +189,42 @@ def missing_last_session(broker: Broker, today: pd.Timestamp, last_bar: pd.Times
     return True
 
 
+def mismatched_days(stocks: pd.DatetimeIndex, bench: pd.DatetimeIndex, signal_day: pd.Timestamp) -> dict[str, list]:
+    """Dates either index repeats; else dates only one of them has, from the momentum lookback day on; empty if none.
+    The score counts rows, so a repeated day, or one missing for every stock, moves the comparison days (or the signal
+    day) without leaving a blank price."""
+    found = {f"repeated in {name}": index[index.duplicated()].unique()
+             for name, index in (("stocks", stocks), (BENCHMARK, bench))}
+    if not any(map(len, found.values())):  # get_loc needs unique dates
+        # the earlier of the two lookback days: a download short of rows must not shrink the window it is checked over
+        start = min(i[max(i.get_loc(signal_day) - PARAMS["lookback"], 0)] for i in (stocks, bench))
+        ours, theirs = stocks[stocks >= start], bench[bench >= start]
+        found = {"only in stocks": ours.difference(theirs), f"only in {BENCHMARK}": theirs.difference(ours)}
+    return {what: [str(d.date()) for d in days] for what, days in found.items() if len(days)}
+
+
+def history_is_incomplete(index: pd.DatetimeIndex, eligible: pd.DataFrame, signal_day: pd.Timestamp) -> bool:
+    """Alert on members with no real price on either day momentum compares: a truncated download would otherwise
+    change the picks. True (abort) if one was already a member on that day, so it was listed and the data is missing.
+    Otherwise a warning only, because a newly listed name lacks that history for good reason.
+    Days missing from `index` itself are `mismatched_days`' job."""
+    at = index.get_loc(signal_day)
+    days = [index[at - n] for n in (PARAMS["lookback"], PARAMS["skip"]) if at >= n]
+    members = list(eligible.columns[eligible.loc[signal_day].astype(bool)])
+    missing = {day: names for day in days if (names := unpriced_symbols(members, day))}
+    gaps = {str(day.date()): held for day, names in missing.items()
+            if (held := [s for s in names if eligible.at[day, s]])}
+    if gaps:
+        log_event("alert", message=f"incomplete momentum history (date: members then without a price) {gaps}; "
+                  "aborting, re-run to download again")
+        return True
+    if missing:
+        listed = {str(day.date()): names for day, names in missing.items()}
+        log_event("alert", message=f"incomplete momentum history (date: names without a price) {listed}. Not "
+                  "aborting; see RUNBOOK.md")
+    return False
+
+
 def submit_all(broker: Broker, orders: list[OrderRequest], submit: bool) -> bool:
     if not orders:
         log_event("no_orders")
@@ -285,10 +323,17 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
             log_event("alert", message=f"unusable {BENCHMARK} history: {history} rows through the signal day "
                       f"{signal_day.date()}, need {LIMITS.trend_window} including it; aborting")
             return
+        mismatch = mismatched_days(stocks.index, bench.index, signal_day)
+        if mismatch:
+            log_event("alert", message=f"stock and {BENCHMARK} trading days differ: {mismatch}; aborting, "
+                      "re-run to download again")
+            return
         unpriced = unpriced_members([signal_day, last_bar])
         if unpriced:
             log_event("alert", message=f"no price for {unpriced} on {signal_day.date()} or {last_bar.date()}; "
                       "aborting, re-run to download again")
+            return
+        if history_is_incomplete(stocks.index, eligible, signal_day):
             return
         raw = targets_from_signal_day(stocks, signal_day, eligible=eligible, **PARAMS)
         if raw is None:

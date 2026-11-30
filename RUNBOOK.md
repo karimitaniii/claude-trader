@@ -60,7 +60,8 @@ python trend_live.py
    anything is sent. Check the `signal`, `risk` and `alert` lines (see "Log lines" below).
 
 5. Submit only after checking step 4. `--submit` downloads and plans again, so compare its `planned_order` lines
-   (printed before anything is sent, with no confirmation prompt) with the dry run.
+   (printed before anything is sent, with no confirmation prompt) with the dry run. As soon as it finishes, also
+   compare its `alert` lines in the terminal with the dry run's: act on a new one before the cutoff.
 
    **Momentum trades on any `--submit` in a month that has no recorded rebalance**, not only on the first trading
    day, and always on the previous month-end signal. An early or "just testing" `--submit` places real paper
@@ -156,6 +157,26 @@ kinds are also printed to the terminal (stderr).
 - **`no price for [...] on <date> or <date>; aborting`**: a current member's price is missing (usually a failed
   download). Nothing is sent. Re-run the dry run. If the same name keeps failing, stop and investigate; do not
   work around the check.
+- **`stock and QQQ trading days differ: {...}; aborting`**: either a download repeats the listed dates (`repeated
+  in`), or, from the momentum lookback day on, they are in only one of the two downloads (missing from the other, or
+  extra in this one). No rebalance orders are sent. Re-run the dry run. If the same dates stay, stop and investigate;
+  do not work around the check. It cannot see a day both downloads miss.
+- **`incomplete momentum history (date: members then without a price) {...}; aborting`**: a stock has no price on a
+  day the momentum score uses, although it was already in the index that day, so the download is incomplete. No
+  rebalance orders are sent. Re-run the dry run. If the same name keeps failing, stop and investigate; do not work
+  around the check.
+- **`incomplete momentum history (date: names without a price) {...}. Not aborting`**: a current member that joined the
+  index after the date shown has no price then, so it is left out of the ranking, or (a gap inside its history) scored
+  on an older price. A new listing explains a name only if it listed after that date; a name missing on the later date
+  but not the earlier one is a gap. A cut-off download looks like a new listing, so check the listing date. If a name
+  is unexplained, re-run the dry run, and if it stays, stop and investigate; do not `--submit`.
+  **If an unexplained name first appears on `--submit`**, that run downloaded again and has already sent its orders:
+  cancel the open `tm-` orders in the Alpaca paper dashboard at once, before the closing cutoff, and check that they
+  show as canceled (how late Alpaca accepts a cancel is not tested here). Do not `--submit` again that day. Then
+  follow "Failed or unfilled orders". If Alpaca accepted every order, the month is recorded, so a retry is the "ended
+  unfilled" case; if any failed or the cutoff stopped the batch, it is the "failed or was cut off" case. If an order
+  filled before you could cancel it, the same two cases apply: the retry plans from the current positions, so its
+  dry run shows the corrections to review.
 - **`last bar <date> but the previous session was <date>; aborting`**: the data source has not delivered the
   previous trading day yet. Wait a few minutes and re-run.
 - **`no price for target [...] on <date>`**: a stock the strategy wants to hold has no price on the latest bar,
