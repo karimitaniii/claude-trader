@@ -45,8 +45,15 @@ def event_day(event: dict) -> pd.Timestamp:
 
 def reset_day(event: dict) -> pd.Timestamp:
     """First day a manual reset can affect: its New York date, or the next one if logged after the 16:00 close."""
+    # shortcut: early (13:00) closes are not known here, so a reset between 13:00 and 16:00 on such a day applies a
+    # day early; add an exchange calendar if one ever lands there.
     after_close = pd.Timestamp(event["ts"]).tz_convert(ET).hour >= 16
     return event_day(event) + pd.Timedelta(days=int(after_close))
+
+
+def unlisted(day: pd.Timestamp, sessions: pd.DatetimeIndex) -> bool:
+    """True if the benchmark download covers `day` but has no row for it: a holiday, or a gap in the download."""
+    return day <= sessions[-1] and day not in sessions
 
 
 def live_equity(events: list[dict], sessions: pd.DatetimeIndex) -> pd.Series:
@@ -59,7 +66,7 @@ def live_equity(events: list[dict], sessions: pd.DatetimeIndex) -> pd.Series:
         if e["kind"] != "account":
             continue
         ran = event_day(e)
-        if ran.weekday() >= 5 or (ran <= sessions[-1] and ran not in sessions):
+        if ran.weekday() >= 5 or unlisted(ran, sessions):
             continue
         day = max([pd.Timestamp(e["last_bar"]), *sessions[sessions < ran][-1:]])
         rows[day] = e["last_close_equity"]
@@ -201,6 +208,11 @@ def report_strategy(
 
     start = min(trade_date(e["client_order_id"]) for e in traded)
     equity = live_equity(events, sessions)
+    ignored = sorted({str(d.date()) for d in (event_day(e) for e in events if e["kind"] == "account")
+                      if d.weekday() < 5 and unlisted(d, sessions)})
+    if ignored:
+        print(f"Equity ignored for runs on {ignored}: no {BENCHMARK} row for those days. Expected on exchange holidays; "
+              "otherwise the download has a gap, so run again.")
     before = equity[equity.index < start]
     compared = None
     print(f"\n=== {name}: live paper vs backtest from {start.date()} ===")

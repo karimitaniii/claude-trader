@@ -276,6 +276,18 @@ def test_report_with_fills_but_no_usable_equity_still_reports_slippage(account, 
     assert "no equity logged before 2026-12-01" in out and "have no close" in out
 
 
+def test_report_names_weekday_runs_missing_from_the_benchmark_download(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 1.0),
+                      _account("2026-12-02T15:00:00+00:00", "2026-12-01", 2.0),   # 12-02 missing from QQQ
+                      _account("2026-12-05T15:00:00+00:00", "2026-12-04", 3.0),   # Saturday: expected, not named
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled")])
+    compare.report_strategy("X", tmp_path, lambda *a: pd.Series(dtype=float), "cmd",
+                            SESSIONS.drop(pd.Timestamp("2026-12-02")))
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("Equity ignored"))
+    assert "2026-12-02" in line and "2026-12-05" not in line
+
+
 @pytest.mark.parametrize("ts, expected", [
     ("2026-12-02T20:59:00+00:00", "2026-12-02"),  # 15:59 New York: before the close
     ("2026-12-02T21:00:00+00:00", "2026-12-03"),  # 16:00: the first day it can affect is the next one

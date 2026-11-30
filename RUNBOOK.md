@@ -268,7 +268,11 @@ price cache the runners use, so run it after the daily runs, not at the same tim
 - A fill from today shows no close (NaN slippage) and is left out of the mean; run it again another day.
 - The equity table needs a daily run after the first fill day. Until then it says there is no day to compare yet.
 - Partly filled orders that ended canceled or expired count in the slippage table and the start date.
-- Equity from runs on weekends and exchange holidays is ignored (a holiday run is overwritten by the next one).
+- Equity from weekend runs is ignored. So are weekday runs on days the QQQ download has no row for; these are listed
+  (expected on exchange holidays, otherwise run it again).
+- A holiday after the last downloaded session cannot be told apart, so a run on it may show wrong equity. Run the
+  compare again after the next trading day's runner run.
+- A kill-switch reset made between 13:00 and 16:00 on an early-close day is replayed a day early.
 - Submitted orders with no logged fill or final status are listed and left out.
 - Without equity logged before the first trade, only the fills are reported.
 - The shadow backtests apply the kill switch and replay logged manual resets.
