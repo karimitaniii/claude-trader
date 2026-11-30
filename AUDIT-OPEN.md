@@ -57,7 +57,7 @@ lines with that dry run (item 2); after any failure stop and follow `RUNBOOK.md`
 | 11 | Fills are logged only by a later run looking back 7 days (A26). `compare.py` now says so and lists submitted orders with no logged outcome; the lookback is unchanged | `live.py:148` | C | Low | After |
 | 12 | `done_for_day` is treated as final, so a later `filled` is never logged (A30) | `live.py:147` | R with a fake; whether Alpaca does this is unverified | Low | After |
 | 13 | A partly filled trend entry is never topped up: any QQQ holding counts as invested (A34). Documented in `RUNBOOK.md:227` | `trend_live.py:57-60` | R (a partial closing-auction fill is unverified) | Medium | After |
-| 19 | A mid-month first trade makes the shadow use a different trend day from live (A39) | `compare.py` `shadow_equity`, `risk.py:180`, `live.py:342` | C | Low | After (not if the first trade is 12-01) |
+| 19 | A mid-month first trade makes the shadow use a different trend day from live (A39) | `compare.py` `shadow_equity`, `risk.py:191`, `live.py:342` | C | Low | After (not if the first trade is 12-01) |
 
 ## Then: live-path protection
 

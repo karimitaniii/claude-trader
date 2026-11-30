@@ -60,7 +60,7 @@ def test_orders_around_a_manual_reset_ignore_prices_from_the_order_day_onward():
     targets.iloc[5::10] = 1.0
     limits = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
     args = (targets, pd.Series({"A": "x"}), close["A"], limits, 0.001)
-    resets = [idx[55]]                                          # an order day
+    resets = [(idx[53], idx[55])]                               # applied on an order day
     base = run_with_risk(close, *args, resets=resets).orders
     assert base.iloc[45].isna().all() and base.iloc[55, 0] == 1.0
     shocked_close = close.copy()

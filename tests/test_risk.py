@@ -141,7 +141,7 @@ def test_manual_reset_resumes_trading_from_the_next_trading_day():
     assert np.isnan(run_with_risk(*args).orders.iloc[7, 0])  # killed on idx[1], stays out
     sunday = idx[7] - pd.Timedelta(days=1)
     assert sunday not in idx
-    run = run_with_risk(*args, resets=[sunday])
+    run = run_with_risk(*args, resets=[(sunday, sunday)])
     assert np.isnan(run.orders.iloc[4, 0])  # not before the reset
     assert run.orders.iloc[7, 0] == pytest.approx(1.0)
 
@@ -152,9 +152,21 @@ def test_reset_restarts_the_peak_at_current_equity_and_cancels_a_pending_liquida
     targets = pd.DataFrame(np.nan, index=idx, columns=["A"])
     targets.iloc[[0, 4]] = 1.0
     lim = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
-    run = run_with_risk(close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0, resets=[idx[2]])
+    run = run_with_risk(close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0, resets=[(idx[2], idx[2])])
     assert list(run.events["rule"]) == ["kill"]            # no liquidation, and no second kill from the old peak
     assert run.orders.iloc[4, 0] == pytest.approx(1.0)
+
+
+def test_a_late_replayed_reset_keeps_the_peak_it_set_so_the_next_close_can_kill_again():
+    idx = pd.bdate_range("2026-01-01", periods=6)
+    close = pd.DataFrame({"A": [100.0, 70.0, 50.0, 50.0, 50.0, 50.0]}, index=idx)
+    targets = pd.DataFrame(np.nan, index=idx, columns=["A"])
+    targets.iloc[[0, 3, 4]] = 1.0
+    lim = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
+    # logged on idx[2], whose sale fills at 50; applied on idx[3]: the peak is idx[1]'s 70, and 50 breaches it
+    run = run_with_risk(close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0, resets=[(idx[2], idx[3])])
+    assert list(run.events["rule"]) == ["kill", "liquidate", "kill", "liquidate"]
+    assert run.orders.iloc[3, 0] == 0.0 and run.orders.iloc[4].isna().all()  # no buy on either strategy day
 
 
 def test_costs_are_charged_on_traded_notional():

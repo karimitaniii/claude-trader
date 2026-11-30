@@ -28,13 +28,14 @@ import pandas as pd
 from backtest import FEES, SLIPPAGE
 from data import BENCHMARK, load_prices, load_raw_closes
 from live import ET, LIMITS, LOG_DIR, MAX_DATA_AGE_DAYS, PARAMS, previous_month_end
-from risk import KillSwitch, run_with_risk, trend_ok
+from risk import KillSwitch, replay_reset, run_with_risk, trend_ok
 from signals import target_weights, targets_from_signal_day
 from trend_live import LIMITS as TREND_LIMITS, LOG_DIR as TREND_LOG_DIR, TARGET_WEIGHT
 from universe import load_universe, symbol_groups, unpriced_members
 
 # New York (hour, minute) in which `can_submit_moc` accepts orders on a full day: open, until 15 minutes before 16:00
 ORDER_WINDOW = ((9, 30), (15, 45))
+Resets = Sequence[tuple[pd.Timestamp, pd.Timestamp]]  # (day logged, day applied) per manual kill-switch reset
 
 
 class ShadowUnavailable(ValueError):
@@ -58,10 +59,10 @@ def can_send_orders(run: dict) -> bool:
     return run["mode"] == "submit" and t.weekday() < 5 and ORDER_WINDOW[0] <= (t.hour, t.minute) < ORDER_WINDOW[1]
 
 
-def reset_days(events: list[dict]) -> list[pd.Timestamp]:
-    """Day each manual reset reaches the account: that of the first later run that can send orders, skipping a day
-    whose sale was already sent when the reset was made (it still fills at that close). A reset no run has acted on
-    yet is left out."""
+def reset_days(events: list[dict]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
+    """(Day logged, day it reaches the account) per manual reset. It reaches the account with the first later run that
+    can send orders, skipping a day whose sale was already sent when the reset was made (it still fills at that close).
+    A reset no run has acted on yet is left out."""
     days = []
     for reset in (e for e in events if e["kind"] == "manual_reset"):
         at = pd.Timestamp(reset["ts"])
@@ -70,7 +71,7 @@ def reset_days(events: list[dict]) -> list[pd.Timestamp]:
         later = [event_day(e) for e in events if e["kind"] == "run_start" and pd.Timestamp(e["ts"]) > at
                  and can_send_orders(e) and event_day(e) not in sold]
         if later:
-            days.append(min(later))
+            days.append((event_day(reset), min(later)))
     return days
 
 
@@ -127,7 +128,7 @@ def fill_slippage(events: list[dict], close: pd.DataFrame) -> pd.DataFrame:
 
 
 def shadow_equity(
-    bench: pd.Series, start: pd.Timestamp, init_equity: float, resets: Sequence[pd.Timestamp] = ()
+    bench: pd.Series, start: pd.Timestamp, init_equity: float, resets: Resets = ()
 ) -> pd.Series:
     """Backtest the live configuration from `start`, beginning with `init_equity` in cash. Empty if prices do not
     reach `start` yet."""
@@ -159,7 +160,8 @@ def shadow_equity(
 
 def shadow_trend_equity(
     bench: pd.Series, start: pd.Timestamp, init_equity: float, window: int = TREND_LIMITS.trend_window,
-    target_weight: float = TARGET_WEIGHT, cost_rate: float = FEES + SLIPPAGE, resets: Sequence[pd.Timestamp] = (),
+    target_weight: float = TARGET_WEIGHT, cost_rate: float = FEES + SLIPPAGE,
+    resets: Resets = (),
 ) -> pd.Series:
     """Equity of the live trend rule from `start` (the first live trade day), beginning in cash.
 
@@ -173,14 +175,14 @@ def shadow_trend_equity(
     on = trend_ok(bench, window).shift(1)        # state ordered at close t-1, filled at close t
     ret = bench.pct_change()
     days = bench.loc[start:].index
-    reset_rows = set(days.searchsorted(pd.DatetimeIndex(resets)))
+    reset_rows = {days.searchsorted(applies): days.searchsorted(logged) for logged, applies in sorted(resets)}
     kill = KillSwitch(TREND_LIMITS)
     kill.update(init_equity, False)
     value, weight, state = init_equity, 0.0, False
     out = {}
     for i, day in enumerate(days):
         if i in reset_rows:
-            kill.reset(value)                     # still the previous close, as in the live reset
+            replay_reset(kill, list(out.values()), reset_rows[i], init_equity)
         if i > 0:                                 # the first live fill happens at `start`'s close
             value *= 1 + weight * ret[day]
             weight = weight * (1 + ret[day]) / (1 + weight * ret[day])   # QQQ share of equity after the move
@@ -250,8 +252,9 @@ def report_strategy(
         resets = reset_days(events)
         logged = sum(e["kind"] == "manual_reset" for e in events)
         if logged:
-            print(f"{logged} manual reset(s) logged; replayed in the backtest from "
-                  f"{[str(d.date()) for d in resets]}, {logged - len(resets)} not yet (no later --submit run in time).")
+            applied = [str(day.date()) for _, day in resets]
+            print(f"{logged} manual reset(s) logged; replayed in the backtest from {applied}, "
+                  f"{logged - len(resets)} not yet (no later --submit run in time).")
         try:
             shadow = shadow_fn(start, init, resets)
         except ShadowUnavailable as e:  # the fills below and the other strategy do not depend on it
@@ -292,14 +295,14 @@ def main() -> None:
 
     live_eq: dict[str, pd.Series] = {}
     if args.strategy in ("momentum", "both"):
-        def momentum_shadow(start: pd.Timestamp, init: float, resets: Sequence[pd.Timestamp]) -> pd.Series:
+        def momentum_shadow(start: pd.Timestamp, init: float, resets: Resets) -> pd.Series:
             return shadow_equity(bench, start, init, resets)
 
         eq = report_strategy("Momentum", LOG_DIR, momentum_shadow, "python live.py --submit", bench.index)
         if eq is not None:
             live_eq["momentum"] = eq
     if args.strategy in ("trend", "both"):
-        def trend_shadow(start: pd.Timestamp, init: float, resets: Sequence[pd.Timestamp]) -> pd.Series:
+        def trend_shadow(start: pd.Timestamp, init: float, resets: Resets) -> pd.Series:
             return shadow_trend_equity(bench, start, init, resets=resets)
 
         eq = report_strategy("QQQ trend", TREND_LOG_DIR, trend_shadow, "python trend_live.py --submit", bench.index)

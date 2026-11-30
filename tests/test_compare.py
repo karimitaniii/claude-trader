@@ -18,6 +18,10 @@ def _reset(ts):
     return {"ts": ts, "kind": "manual_reset", "new_peak": 1.0}
 
 
+def _applied(events):
+    return [applies for _, applies in compare.reset_days(events)]
+
+
 SESSIONS = pd.bdate_range("2026-11-30", "2026-12-04")
 
 
@@ -166,7 +170,7 @@ def test_report_passes_manual_resets_to_the_shadow(tmp_path, monkeypatch):
     seen = []
     compare.report_strategy("X", tmp_path, lambda s, i, resets: seen.extend(resets) or pd.Series(dtype=float),
                             "cmd", SESSIONS)
-    assert seen == [pd.Timestamp("2026-12-04")]
+    assert seen == [(pd.Timestamp("2026-12-03"), pd.Timestamp("2026-12-04"))]  # logged 20:00 New York
 
 
 def _crash():
@@ -184,9 +188,16 @@ def test_shadow_trend_kill_switch_sells_at_the_next_close_and_stays_out():
 def test_shadow_trend_replays_a_manual_reset():
     px = _crash()
     eq = compare.shadow_trend_equity(px, px.index[35], 100_000.0, window=30, target_weight=0.98, cost_rate=0.001,
-                                     resets=[px.index[55]])
+                                     resets=[(px.index[55], px.index[55])])
     flat = eq.loc[px.index[54]]
     assert eq.loc[px.index[55]] == pytest.approx(flat * (1 - 0.98 * 0.001))  # bought back on the reset day
+
+
+def test_shadow_trend_late_replayed_reset_can_kill_again():
+    px = _bench([100.0] * 50 + [70.0, 50.0] + [130.0 + i for i in range(8)])
+    eq = compare.shadow_trend_equity(px, px.index[35], 100_000.0, window=30, target_weight=0.98, cost_rate=0.0,
+                                     resets=[(px.index[51], px.index[52])])
+    assert eq.iloc[-1] == pytest.approx(eq.loc[px.index[51]])  # stays in cash, as the runner would
 
 
 def test_shadow_trend_is_empty_when_prices_end_before_the_first_trade():
@@ -308,7 +319,7 @@ def test_report_names_weekday_runs_missing_from_the_benchmark_download(tmp_path,
         "earliest of several"])
 def test_a_reset_applies_from_the_first_submit_run_that_can_act_on_it(later, expected):
     events = [_run("2026-12-02T14:00:00+00:00"), _reset("2026-12-02T15:00:00+00:00"), *later]
-    assert compare.reset_days(events) == list(pd.to_datetime(expected))
+    assert _applied(events) == list(pd.to_datetime(expected))
 
 
 def test_a_reset_after_the_sale_was_sent_applies_from_a_later_day():
@@ -316,7 +327,7 @@ def test_a_reset_after_the_sale_was_sent_applies_from_a_later_day():
             "client_order_id": "tm-20261202-A-sell"}
     events = [_run("2026-12-02T14:00:00+00:00"), sale, _reset("2026-12-02T15:00:00+00:00"),
               _run("2026-12-02T16:00:00+00:00"), _run("2026-12-03T15:00:00+00:00")]
-    assert compare.reset_days(events) == [pd.Timestamp("2026-12-03")]
+    assert _applied(events) == [pd.Timestamp("2026-12-03")]
 
 
 @pytest.mark.parametrize("order", [
@@ -326,13 +337,14 @@ def test_a_reset_after_the_sale_was_sent_applies_from_a_later_day():
 def test_other_orders_do_not_delay_a_reset(order):
     sent = [{"ts": ts, "kind": "order_submitted", "side": side} for side, ts in order]
     events = [_reset("2026-12-02T15:00:00+00:00"), _run("2026-12-02T16:00:00+00:00"), *sent]
-    assert compare.reset_days(events) == [pd.Timestamp("2026-12-02")]
+    assert _applied(events) == [pd.Timestamp("2026-12-02")]
 
 
 def test_every_reset_is_dated():
     events = [_reset("2026-12-01T15:00:00+00:00"), _run("2026-12-02T15:00:00+00:00"),
               _reset("2026-12-03T15:00:00+00:00"), _run("2026-12-04T15:00:00+00:00")]
-    assert compare.reset_days(events) == list(pd.to_datetime(["2026-12-02", "2026-12-04"]))
+    assert compare.reset_days(events) == [(pd.Timestamp("2026-12-01"), pd.Timestamp("2026-12-02")),
+                                          (pd.Timestamp("2026-12-03"), pd.Timestamp("2026-12-04"))]
 
 
 def test_live_equity_dates_a_lagging_run_from_the_download_if_that_ends_later():

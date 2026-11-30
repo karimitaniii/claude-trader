@@ -280,6 +280,8 @@ price cache the runners use, so run it after the daily runs, not at the same tim
 - The shadow backtests apply the kill switch and replay logged manual resets. A reset takes effect from the first
   later `--submit` run between 09:30 and 15:45 ET, skipping a day whose sale was already sent when you reset. The
   report prints those days. Holidays, early closes and aborted runs are not detected, so a printed day can be too early.
+  The new peak is the backtest's own close before the day you reset, and later closes are checked against it, so a
+  reset can be followed by a new kill.
 - After a reset in a month with no recorded rebalance, `live.py` buys at once but the momentum backtest waits for the
   next month, so a gap after such a reset is expected.
 

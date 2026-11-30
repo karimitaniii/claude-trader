@@ -129,6 +129,14 @@ class KillSwitch:
         self.killed, self.days_killed, self.peak = False, 0, equity
 
 
+def replay_reset(ks: KillSwitch, closes: Sequence[float], logged_row: int, init_equity: float) -> bool:
+    """Apply, before row `len(closes)`, a manual reset logged on row `logged_row`: the peak is the close before that
+    row, as the reset saw it, and the closes since are checked against it. True if one of them fires the switch again."""
+    ks.reset(closes[logged_row - 1] if logged_row > 0 else init_equity)
+    states = [ks.update(value, False) for value in closes[logged_row:]]  # False: no automatic re-arm here
+    return "kill" in states
+
+
 @dataclass
 class RiskRun:
     orders: pd.DataFrame          # target weights actually sent (NaN = no order); feed to backtest.simulate
@@ -144,14 +152,15 @@ def run_with_risk(
     limits: RiskLimits,
     cost_rate: float,
     init_cash: float = 100_000.0,
-    resets: Sequence[pd.Timestamp] = (),
+    resets: Sequence[tuple[pd.Timestamp, pd.Timestamp]] = (),
 ) -> RiskRun:
     """Walk forward day by day, applying the risk layer to the strategy's target rows.
 
     `targets` follows the strategy convention: a non-NaN row on day i is an order to trade at
     day i's close, computed from day i-1's close. The risk layer therefore uses day i-1's trend
     state for those rows. Costs (fees + slippage) are charged on traded notional at `cost_rate`.
-    `resets` replays manual kill-switch resets: each applies before trading on that day, or the next trading day.
+    `resets` replays manual kill-switch resets as (day logged, day it applies): each applies before trading on the
+    second day, or the next trading day, with the peak it set on the first (see `replay_reset`).
     """
     px = close.to_numpy(dtype=float)
     tgt = targets.reindex(index=close.index, columns=close.columns).to_numpy(dtype=float)
@@ -164,12 +173,14 @@ def run_with_risk(
     equity = np.empty(len(close))
     events: list[tuple[pd.Timestamp, str, str]] = []
 
-    reset_rows = set(close.index.searchsorted(pd.DatetimeIndex(resets)))
+    reset_rows = {close.index.searchsorted(applies): close.index.searchsorted(logged)
+                  for logged, applies in sorted(resets)}
 
     for i, day in enumerate(close.index):
         if i > 0 and i in reset_rows:
-            ks.reset(equity[i - 1])
-            liquidate_next = False
+            liquidate_next = replay_reset(ks, equity[:i], reset_rows[i], init_cash)
+            if liquidate_next:
+                events.append((day, "kill", "closes since a manual reset breach the peak it set"))
         prices = np.nan_to_num(px[i])
         value = cash + float(shares @ prices)
         new_w = None
