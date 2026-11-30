@@ -3,7 +3,8 @@
 The findings of four audit files (`AUDIT.md`, `AUDIT-CC.md`, `AUDIT-CODEX.md`, `AUDIT-VSCODE.md`, all written
 against `9e82388`). Those files were removed after this list replaced them; read them with
 `git show 5363fba:AUDIT.md`. Numbers `A1`-`A39` are `AUDIT.md`'s; `CC`, `CX` and `VS` mark points the reviews added.
-First checked 2026-11-27 against `617ad82`; rechecked 2026-11-30 against `5363fba`. Line numbers are `5363fba`'s.
+First checked 2026-11-27 against `617ad82`; rechecked 2026-11-30 against `5363fba`. Line numbers are `5363fba`'s,
+except `data.py` and `risk.py` from `fix/compare-report`, which moved lines in both.
 Item numbers are kept when an item closes.
 
 ## How it was checked
@@ -56,21 +57,21 @@ lines with that dry run (item 2); after any failure stop and follow `RUNBOOK.md`
 | 11 | Fills are logged only by a later run looking back 7 days (A26). `compare.py` now says so and lists submitted orders with no logged outcome; the lookback is unchanged | `live.py:148` | C | Low | After |
 | 12 | `done_for_day` is treated as final, so a later `filled` is never logged (A30) | `live.py:147` | R with a fake; whether Alpaca does this is unverified | Low | After |
 | 13 | A partly filled trend entry is never topped up: any QQQ holding counts as invested (A34). Documented in `RUNBOOK.md:227` | `trend_live.py:57-60` | R (a partial closing-auction fill is unverified) | Medium | After |
-| 19 | A mid-month first trade makes the shadow use a different trend day from live (A39) | `compare.py:72-74`, `risk.py:172`, `live.py:342` | C | Low | After (not if the first trade is 12-01) |
+| 19 | A mid-month first trade makes the shadow use a different trend day from live (A39) | `compare.py` `shadow_equity`, `risk.py:180`, `live.py:342` | C | Low | After (not if the first trade is 12-01) |
 
 ## Then: live-path protection
 
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
 | 20 | Tests still miss live wiring (A5). Surviving bugs: sell-off rule off, all risk limits off, trend taken from the last bar, eligibility ignored, strategy parameters changed, kill update on every run (harmless under the hard stop), trend `--offline` writing real state. Research survivors: backtest costs zero, `call_seq`, walk-forward look-ahead and picks-worst, momentum picks worst, semi equipment leaving the semis cap, shadow start and start equity, dead names kept, risk variants ignoring the risk layer. Do before the next live-code change | `tests/test_live.py:87-97` (fixture: all "software", rising benchmark) and the modules named | R: 17 of 37 survived on 11-27; on 11-30 all 10 retried survived (sell-off rule off, all limits off, trend from last bar, eligibility ignored, parameters changed, trend `--offline` state, backtest costs zero, `call_seq`, semi equipment cap, shadow start equity) | Medium | No |
-| 21 | Kill-switch reset works when nothing was killed and lowers the peak (A11). The runbook says only reset after a kill; the code does not enforce it | `live.py:378-385`, `trend_live.py:179-188`, `risk.py:126-128` | R | Medium | No |
+| 21 | Kill-switch reset works when nothing was killed and lowers the peak (A11). The runbook says only reset after a kill; the code does not enforce it | `live.py:378-385`, `trend_live.py:179-188`, `risk.py:127-129` | R | Medium | No |
 | 22 | The high-water mark only sees days the runner ran; no alert after a gap (A25). `RUNBOOK.md:233` now says to run daily | `live.py:271-275`, `trend_live.py:107-110` | C | Medium | No |
 | 23 | State is not tied to an account (A28, A12). The account guard stops swapped keys; swapping keys and numbers together, or replacing an account without deleting state, still applies the old peak and kill flag. Documented in `RUNBOOK.md:28-30` | `live.py:101-104`, `trend_live.py:65-68` | C | Low | No |
 | 24 | A stray position makes the trend runner return before the kill check (A6, remaining part). `CX`: blindly liquidating a possibly wrong account is not the fix; it does alert | `trend_live.py:101-104` | R | Low | No |
 | 25 | Aborted runs exit with status 0 (A17). Only the wrong-account refusal exits 1 | `live.py:268, 296, 301, 316, 320, 325, 330, 335, 337, 341, 349`, `trend_live.py:104, 129, 133, 147` | R | Low | No |
 | 26 | Liquidation skips shorts and rounds a fractional holding up (A18) | `live.py:86, 92-96` | R | Low | No |
-| 27 | Equity 0 on the first run fires the kill switch (A20). Unfunded account only | `risk.py:120-121` | R | Low | No |
-| 28 | Any `side` other than `buy` becomes a sell; a mistyped risk group caps nothing (A27). Current callers are correct | `broker.py:69`, `risk.py:83-88` | R (group), C (side) | Low | No |
+| 27 | Equity 0 on the first run fires the kill switch (A20). Unfunded account only | `risk.py:121-122` | R | Low | No |
+| 28 | Any `side` other than `buy` becomes a sell; a mistyped risk group caps nothing (A27). Current callers are correct | `broker.py:69`, `risk.py:84-89` | R (group), C (side) | Low | No |
 
 Liquidation retries reuse the same `-kill` order ID within a day (CX), so a same-day retry may be refused. The runbook
 now says not to re-submit that day (`RUNBOOK.md:212-214`); it is part of item 4.
@@ -85,9 +86,9 @@ now says not to re-submit that day (`RUNBOOK.md:212-214`); it is part of item 4.
 
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
-| 30 | A failed download overwrites a good price cache, and a successful retry is dropped when the first reply was empty; the T-bill cache has no check either (A9). Live aborts; research reads the damaged file. CX: do not simply reject every shorter file | `data.py:55-67, 82-84` | R: 5 rows to 0 | Medium | No |
+| 30 | A failed download overwrites a good price cache, and a successful retry is dropped when the first reply was empty; the T-bill cache has no check either (A9). Live aborts; research reads the damaged file. CX: do not simply reject every shorter file | `data.py:55-67, 92-94` | R: 5 rows to 0 | Medium | No |
 | 31 | Costs missing in places, against rule 2: QQQ references (A38, CX) and the earnings "skip" and "half size" results (CC, CX; docstring admits it) | `analysis/common.py:61`, `backtest.py:105`, `walkforward.py:140`, `analysis/earnings.py:8-9, 93-94` | C | Low | No |
-| 32 | A partial earnings download is cached for good, empty replies are skipped silently, the T-bill cache is never refreshed and is forward-filled (A33) | `analysis/earnings.py:35-49`, `data.py:79-80`, `backtest.py:47-50` | C | Low | No |
+| 32 | A partial earnings download is cached for good, empty replies are skipped silently, the T-bill cache is never refreshed and is forward-filled (A33) | `analysis/earnings.py:35-49`, `data.py:89-90`, `backtest.py:47-50` | C | Low | No |
 | 33 | "Today's picks" ranks the latest bar with its own trend rule and ignores the kill switch (A21) | `report.py:139-144` | C | Low | No. Do not compare 12-01 orders with it |
 | 34 | All-NaN training scores return `None` and fail later (A22) | `walkforward.py:76-81` | R | Low | No |
 | 35 | "2026 YTD" labels go stale in 2027 (A23; CC corrected the lines; CX: a named 2022 drawdown year is fine) | `backtest.py:155-156`, `report.py:97`; years also at `backtest.py:25`, `analysis/universe_compare.py:53` | C | Low | No |
@@ -104,14 +105,14 @@ All Low, none changes behaviour. Only `RUNBOOK.md` rows are worth reading before
 | `RUNBOOK.md:120` | `signal` only on rebalance days | the trend runner logs it on normal days |
 | `RUNBOOK.md:124` | `no_orders` = already at target | trend also uses it for "already submitted today" |
 | `RUNBOOK.md:101-102` | 15:35 is in both runner headers | not in `trend_live.py` |
-| `RUNBOOK.md:282`, `CLAUDE.md` known items | earnings errors skip names silently | exceptions are printed; only empty replies are silent (CX) |
+| `RUNBOOK.md` and `CLAUDE.md` known items | earnings errors skip names silently | exceptions are printed; only empty replies are silent (CX) |
 | `live.py:8` | reset re-arms at current equity | previous-close equity |
 | `trend_live.py:3` | holds 100% QQQ | 98% target (lines 15-16 say so) |
-| `risk.py:103` | kill switch has cooldown and trend re-arm | default is a manual-reset hard stop |
+| `risk.py:104` | kill switch has cooldown and trend re-arm | default is a manual-reset hard stop |
 | `broker.py:5` | keys `ALPACA_API_KEY/SECRET_KEY` | also the `ALPACA_TREND_*` pair |
 | `broker.py:22` | a same-day re-run cannot double-submit | untested here |
 | `broker.py:76` | cutoff about 15:50 ET | refuses with under 15 minutes left |
-| `data.py:75` | T-bill rate for reporting and scoring only | also the cash return in `analysis/qqq_trend.py` |
+| `data.py:85` | T-bill rate for reporting and scoring only | also the cash return in `analysis/qqq_trend.py` |
 | `data.py:11-14` | static list to be replaced | already replaced (item 36) |
 | `README.md:46` | excess Sharpe about 0.72 vs QQQ 0.79 | `CLAUDE.md` records 0.70 vs 0.78 (not rerun) |
 | `README.md:8-21` | file tree | omits `trend_live.py`, `report.py`, `analysis/`, `RUNBOOK.md`, `DECISIONS.md` |

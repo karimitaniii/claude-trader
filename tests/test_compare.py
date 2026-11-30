@@ -10,6 +10,14 @@ def _account(ts, last_bar, equity):
     return {"ts": ts, "kind": "account", "last_bar": last_bar, "last_close_equity": equity}
 
 
+def _run(ts, mode="submit"):
+    return {"ts": ts, "kind": "run_start", "mode": mode}
+
+
+def _reset(ts):
+    return {"ts": ts, "kind": "manual_reset", "new_peak": 1.0}
+
+
 SESSIONS = pd.bdate_range("2026-11-30", "2026-12-04")
 
 
@@ -154,11 +162,11 @@ def test_report_passes_manual_resets_to_the_shadow(tmp_path, monkeypatch):
     _no_slippage_download(monkeypatch)
     _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
                       _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled"),
-                      {"ts": "2026-12-04T01:00:00+00:00", "kind": "manual_reset", "new_peak": 1.0}])
+                      _reset("2026-12-04T01:00:00+00:00"), _run("2026-12-04T15:00:00+00:00")])
     seen = []
     compare.report_strategy("X", tmp_path, lambda s, i, resets: seen.extend(resets) or pd.Series(dtype=float),
                             "cmd", SESSIONS)
-    assert seen == [pd.Timestamp("2026-12-04")]  # 20:00 New York on 12-03: after that day's close
+    assert seen == [pd.Timestamp("2026-12-04")]
 
 
 def _crash():
@@ -288,12 +296,125 @@ def test_report_names_weekday_runs_missing_from_the_benchmark_download(tmp_path,
     assert "2026-12-02" in line and "2026-12-05" not in line
 
 
-@pytest.mark.parametrize("ts, expected", [
-    ("2026-12-02T20:59:00+00:00", "2026-12-02"),  # 15:59 New York: before the close
-    ("2026-12-02T21:00:00+00:00", "2026-12-03"),  # 16:00: the first day it can affect is the next one
+@pytest.mark.parametrize("later, expected", [
+    ([_run("2026-12-02T20:44:00+00:00")], ["2026-12-02"]),                      # 15:44 New York: can still order
+    ([_run("2026-12-02T20:46:00+00:00"), _run("2026-12-03T15:00:00+00:00")], ["2026-12-03"]),  # past the cutoff
+    ([_run("2026-12-02T16:00:00+00:00", mode="dry_run"), _run("2026-12-03T15:00:00+00:00")], ["2026-12-03"]),
+    ([_run("2026-12-05T15:00:00+00:00"), _run("2026-12-07T15:00:00+00:00")], ["2026-12-07"]),  # Saturday
+    ([], []),                                                                   # no run has acted on it yet
+    ([_run("2026-12-03T13:00:00+00:00"), _run("2026-12-04T14:30:00+00:00")], ["2026-12-04"]),  # 08:00: closed
+    ([_run("2026-12-04T15:00:00+00:00"), _run("2026-12-03T15:00:00+00:00")], ["2026-12-03"]),  # the first one
+], ids=["before the cutoff", "after the cutoff", "dry run", "weekend", "no later run", "before the open",
+        "earliest of several"])
+def test_a_reset_applies_from_the_first_submit_run_that_can_act_on_it(later, expected):
+    events = [_run("2026-12-02T14:00:00+00:00"), _reset("2026-12-02T15:00:00+00:00"), *later]
+    assert compare.reset_days(events) == list(pd.to_datetime(expected))
+
+
+def test_a_reset_after_the_sale_was_sent_applies_from_a_later_day():
+    sale = {"ts": "2026-12-02T14:00:01+00:00", "kind": "order_submitted", "side": "sell",
+            "client_order_id": "tm-20261202-A-sell"}
+    events = [_run("2026-12-02T14:00:00+00:00"), sale, _reset("2026-12-02T15:00:00+00:00"),
+              _run("2026-12-02T16:00:00+00:00"), _run("2026-12-03T15:00:00+00:00")]
+    assert compare.reset_days(events) == [pd.Timestamp("2026-12-03")]
+
+
+@pytest.mark.parametrize("order", [
+    [("buy", "2026-12-02T14:00:01+00:00")],   # a buy before the reset
+    [("sell", "2026-12-02T16:00:01+00:00")],  # a sell sent after it, by the run that acted on it
+], ids=["earlier buy", "later sell"])
+def test_other_orders_do_not_delay_a_reset(order):
+    sent = [{"ts": ts, "kind": "order_submitted", "side": side} for side, ts in order]
+    events = [_reset("2026-12-02T15:00:00+00:00"), _run("2026-12-02T16:00:00+00:00"), *sent]
+    assert compare.reset_days(events) == [pd.Timestamp("2026-12-02")]
+
+
+def test_every_reset_is_dated():
+    events = [_reset("2026-12-01T15:00:00+00:00"), _run("2026-12-02T15:00:00+00:00"),
+              _reset("2026-12-03T15:00:00+00:00"), _run("2026-12-04T15:00:00+00:00")]
+    assert compare.reset_days(events) == list(pd.to_datetime(["2026-12-02", "2026-12-04"]))
+
+
+def test_live_equity_dates_a_lagging_run_from_the_download_if_that_ends_later():
+    events = [_account("2026-12-07T15:00:00+00:00", "2026-12-03", 1.0)]  # Monday; download ends Friday
+    assert compare.live_equity(events, SESSIONS).to_dict() == {pd.Timestamp("2026-12-04"): 1.0}
+
+
+def test_report_says_which_day_each_reset_was_replayed(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled"),
+                      _reset("2026-12-02T15:00:00+00:00"), _run("2026-12-03T15:00:00+00:00"),
+                      _reset("2026-12-04T15:00:00+00:00")])
+    compare.report_strategy("X", tmp_path, lambda *a: pd.Series(dtype=float), "cmd", SESSIONS)
+    out = capsys.readouterr().out
+    assert "2 manual reset(s) logged" in out and "['2026-12-03']" in out and "1 not yet" in out
+
+
+def test_report_does_not_swallow_an_unexpected_backtest_error(tmp_path, monkeypatch):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled")])
+
+    def shadow(*args):
+        raise ValueError("cannot reindex on an axis with duplicate labels")
+
+    with pytest.raises(ValueError, match="duplicate labels"):
+        compare.report_strategy("X", tmp_path, shadow, "cmd", SESSIONS)
+
+
+def test_shadow_momentum_passes_resets_to_the_risk_loop(monkeypatch):
+    dates = pd.bdate_range("2025-01-01", "2026-12-04")
+    bench = _universe(monkeypatch, dates)
+    seen = {}
+
+    def risk_loop(close, *args, resets=()):
+        seen["resets"] = resets
+        return type("Run", (), {"equity": pd.Series(1.0, index=close.index)})()
+
+    monkeypatch.setattr(compare, "run_with_risk", risk_loop)
+    compare.shadow_equity(bench, pd.Timestamp("2026-12-01"), 1.0, ["r"])
+    assert seen == {"resets": ["r"]}
+
+
+@pytest.mark.parametrize("last_bar, expected", [
+    ("2026-12-03", {"2026-12-03": 1.0}),                       # both runs saw the same bar: only the first is dated
+    ("2026-12-04", {"2026-12-03": 1.0, "2026-12-04": 2.0}),    # the second run's own bar dates it
 ])
-def test_reset_day_moves_on_after_the_close(ts, expected):
-    assert compare.reset_day({"ts": ts}) == pd.Timestamp(expected)
+def test_live_equity_does_not_let_a_later_run_overwrite_the_last_downloaded_day(last_bar, expected):
+    sessions = SESSIONS[:-1]  # download ends Thursday 12-03
+    events = [_account("2026-12-04T15:00:00+00:00", "2026-12-03", 1.0),
+              _account("2026-12-07T15:00:00+00:00", last_bar, 2.0)]
+    assert compare.live_equity(events, sessions).to_dict() == {pd.Timestamp(d): v for d, v in expected.items()}
+
+
+def test_report_names_runs_the_download_ends_too_early_to_date(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-08T15:00:00+00:00", "2026-12-04", 1.0),  # Tuesday, download ends Friday
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled")])
+    compare.report_strategy("X", tmp_path, None, "cmd", SESSIONS)
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("Equity ignored"))
+    assert "2026-12-08" in line
+
+
+def test_report_continues_when_the_backtest_fails(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
+                      _account("2026-12-02T15:00:00+00:00", "2026-12-01", 100500.0),
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled")])
+
+    def shadow(*args):
+        raise compare.ShadowUnavailable("the stock download is empty")
+
+    eq = compare.report_strategy("X", tmp_path, shadow, "cmd", SESSIONS)
+    out = capsys.readouterr().out
+    assert "backtest failed: the stock download is empty" in out and "fills vs close" in out
+    assert list(eq) == [100000.0, 100500.0]  # head to head needs no backtest
+
+
+def test_head_to_head_needs_two_common_days():
+    a = pd.Series([100.0, 110.0], index=pd.bdate_range("2026-12-01", periods=2))
+    assert compare.head_to_head(a, a.iloc[:1], ("a", "b")).empty
 
 
 def test_live_equity_keeps_a_run_made_after_the_last_downloaded_session():
@@ -318,3 +439,13 @@ def test_main_refuses_a_short_benchmark_and_passes_it_to_both_shadows(monkeypatc
     monkeypatch.setattr(compare, "report_strategy", lambda name, d, fn, cmd, sessions: fn(days[-1], 1.0, ["r"]))
     compare.main()
     assert seen == [("m", 250, ["r"]), ("t", 250, ["r"])]
+
+
+def test_main_says_why_head_to_head_is_missing(monkeypatch, capsys):
+    today = pd.Timestamp.now(tz="America/New_York").normalize().tz_localize(None)
+    days = pd.bdate_range(end=today - pd.Timedelta(days=1), periods=250)
+    monkeypatch.setattr("sys.argv", ["compare.py"])
+    monkeypatch.setattr(compare, "load_prices", lambda *a, **k: pd.DataFrame({"QQQ": 1.0}, index=days))
+    monkeypatch.setattr(compare, "report_strategy", lambda *a: pd.Series([1.0], index=days[-1:]))
+    compare.main()
+    assert "Head to head not shown" in capsys.readouterr().out

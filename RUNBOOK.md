@@ -261,21 +261,27 @@ python compare.py --strategy both
 ```
 
 It downloads fresh prices on every run (QQQ, the index members, and unadjusted closes for the filled symbols) and
-stops if the QQQ download is empty, short or stale. It also stops if the stock download cannot produce the first
-signal. A `WARNING: no price for ...` line means the backtest figures may be wrong: run it again. It writes the same
+stops if the QQQ download is empty, short or stale. A `WARNING: no price for ...` line means the backtest figures may be wrong: run it again. It writes the same
 price cache the runners use, so run it after the daily runs, not at the same time. What to expect:
 
 - A fill from today shows no close (NaN slippage) and is left out of the mean; run it again another day.
 - The equity table needs a daily run after the first fill day. Until then it says there is no day to compare yet.
 - Partly filled orders that ended canceled or expired count in the slippage table and the start date.
-- Equity from weekend runs is ignored. So are weekday runs on days the QQQ download has no row for; these are listed
-  (expected on exchange holidays, otherwise run it again).
-- A holiday after the last downloaded session cannot be told apart, so a run on it may show wrong equity. Run the
-  compare again after the next trading day's runner run.
-- A kill-switch reset made between 13:00 and 16:00 on an early-close day is replayed a day early.
+- Equity from weekend runs is ignored. So are weekday runs on days the QQQ download has no row for, or ends too early
+  to date; these are listed (expected on exchange holidays, otherwise run it again).
+- A holiday right after the last downloaded session cannot be told apart, so a run on it may show wrong equity until
+  the download reaches a later day. Run the compare again after the next trading day's runner run.
+- A runner run after the 16:00 close may report that day's close, which would be filed under the day before. Run the
+  runners before the cutoff.
+- If the stock download cannot produce the backtest, the report says why, skips that equity table and carries on.
+- Head to head needs two days both accounts have equity for.
 - Submitted orders with no logged fill or final status are listed and left out.
 - Without equity logged before the first trade, only the fills are reported.
-- The shadow backtests apply the kill switch and replay logged manual resets.
+- The shadow backtests apply the kill switch and replay logged manual resets. A reset takes effect from the first
+  later `--submit` run between 09:30 and 15:45 ET, skipping a day whose sale was already sent when you reset. The
+  report prints those days. Holidays, early closes and aborted runs are not detected, so a printed day can be too early.
+- After a reset in a month with no recorded rebalance, `live.py` buys at once but the momentum backtest waits for the
+  next month, so a gap after such a reset is expected.
 
 Read the output together. Early on, there are few fills, so expect little signal from one week. Use the
 `--strategy momentum` or `--strategy trend` flags to look at one strategy at a time.

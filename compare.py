@@ -33,6 +33,13 @@ from signals import target_weights, targets_from_signal_day
 from trend_live import LIMITS as TREND_LIMITS, LOG_DIR as TREND_LOG_DIR, TARGET_WEIGHT
 from universe import load_universe, symbol_groups, unpriced_members
 
+# New York (hour, minute) in which `can_submit_moc` accepts orders on a full day: open, until 15 minutes before 16:00
+ORDER_WINDOW = ((9, 30), (15, 45))
+
+
+class ShadowUnavailable(ValueError):
+    """The downloaded prices cannot produce the momentum backtest."""
+
 
 def read_events(log_dir: Path) -> list[dict]:
     return [json.loads(line) for f in sorted(log_dir.glob("*.jsonl")) for line in f.read_text().splitlines() if line]
@@ -43,30 +50,50 @@ def event_day(event: dict) -> pd.Timestamp:
     return pd.Timestamp(event["ts"]).tz_convert(ET).normalize().tz_localize(None)
 
 
-def reset_day(event: dict) -> pd.Timestamp:
-    """First day a manual reset can affect: its New York date, or the next one if logged after the 16:00 close."""
-    # shortcut: early (13:00) closes are not known here, so a reset between 13:00 and 16:00 on such a day applies a
-    # day early; add an exchange calendar if one ever lands there.
-    after_close = pd.Timestamp(event["ts"]).tz_convert(ET).hour >= 16
-    return event_day(event) + pd.Timedelta(days=int(after_close))
+def can_send_orders(run: dict) -> bool:
+    """True for a `--submit` run started on a weekday while closing orders can be sent."""
+    # shortcut: holidays and early (13:00) closes are not known here, and a run that then aborted still counts, so a
+    # reset can be dated too early; check the reset days the report prints, add a calendar if one is ever wrong.
+    t = pd.Timestamp(run["ts"]).tz_convert(ET)
+    return run["mode"] == "submit" and t.weekday() < 5 and ORDER_WINDOW[0] <= (t.hour, t.minute) < ORDER_WINDOW[1]
 
 
-def unlisted(day: pd.Timestamp, sessions: pd.DatetimeIndex) -> bool:
-    """True if the benchmark download covers `day` but has no row for it: a holiday, or a gap in the download."""
-    return day <= sessions[-1] and day not in sessions
+def reset_days(events: list[dict]) -> list[pd.Timestamp]:
+    """Day each manual reset reaches the account: that of the first later run that can send orders, skipping a day
+    whose sale was already sent when the reset was made (it still fills at that close). A reset no run has acted on
+    yet is left out."""
+    days = []
+    for reset in (e for e in events if e["kind"] == "manual_reset"):
+        at = pd.Timestamp(reset["ts"])
+        sold = {event_day(e) for e in events
+                if e["kind"] == "order_submitted" and e["side"] == "sell" and pd.Timestamp(e["ts"]) <= at}
+        later = [event_day(e) for e in events if e["kind"] == "run_start" and pd.Timestamp(e["ts"]) > at
+                 and can_send_orders(e) and event_day(e) not in sold]
+        if later:
+            days.append(min(later))
+    return days
+
+
+def undated(event: dict, sessions: pd.DatetimeIndex) -> bool:
+    """True if the benchmark download cannot say which close a weekday `account` event reports: it has no row for the
+    run's day (holiday or gap), or it and the run's own prices end more than one weekday before it."""
+    ran = event_day(event)
+    if ran <= sessions[-1]:
+        return ran not in sessions
+    return len(pd.bdate_range(max(sessions[-1], pd.Timestamp(event["last_bar"])), ran)) > 2
 
 
 def live_equity(events: list[dict], sessions: pd.DatetimeIndex) -> pd.Series:
     """Account equity at each close, from `account` events. `last_close_equity` is the broker's figure for the session
     before the run, so it is filed there even if that run's price download (`last_bar`) lagged a day.
-    Runs on weekends and on holidays inside `sessions` are skipped: which close the broker reports then is unverified.
-    A holiday after the last session cannot be told apart; the next trading day's run overwrites it."""
+    Weekend runs, holidays inside `sessions` and `undated` runs are skipped. A holiday right after the last session
+    cannot be told apart until the download reaches a later day."""
     rows = {}
     for e in events:
         if e["kind"] != "account":
             continue
         ran = event_day(e)
-        if ran.weekday() >= 5 or unlisted(ran, sessions):
+        if ran.weekday() >= 5 or undated(e, sessions):
             continue
         day = max([pd.Timestamp(e["last_bar"]), *sessions[sessions < ran][-1:]])
         rows[day] = e["last_close_equity"]
@@ -106,15 +133,15 @@ def shadow_equity(
     reach `start` yet."""
     stocks, eligible = load_universe("pit", refresh=True)
     if stocks.empty:
-        raise ValueError("the stock download is empty: run again later")
+        raise ShadowUnavailable("the stock download is empty: run again later")
     if start not in stocks.index:
         return pd.Series(dtype=float)
     signal_day = previous_month_end(stocks.index, start)
     if signal_day is None:
-        raise ValueError(f"no price data before the month of {start.date()}: cannot rebuild the first signal")
+        raise ShadowUnavailable(f"no price data before the month of {start.date()}: cannot rebuild the first signal")
     first = targets_from_signal_day(stocks, signal_day, eligible=eligible, **PARAMS)
     if first is None:
-        raise ValueError(f"no momentum signal on {signal_day.date()}: the stock download is short; run again later")
+        raise ShadowUnavailable(f"no momentum signal on {signal_day.date()}: the stock download is short; run again later")
     # shortcut: warns on the first signal day and the last day only (live.py aborts on more kinds of gap).
     unpriced = unpriced_members([signal_day, stocks.index[-1]])
     if unpriced:
@@ -170,7 +197,7 @@ def shadow_trend_equity(
 def head_to_head(a: pd.Series, b: pd.Series, names: tuple[str, str]) -> pd.DataFrame:
     """Both equity curves rebased to 1.0 on their first common date, with total return and max drawdown."""
     both = pd.DataFrame({names[0]: a, names[1]: b}).dropna()
-    if both.empty:
+    if len(both) < 2:  # one day has no return yet
         return pd.DataFrame()
     rebased = both / both.iloc[0]
     summary = pd.DataFrame({
@@ -208,11 +235,11 @@ def report_strategy(
 
     start = min(trade_date(e["client_order_id"]) for e in traded)
     equity = live_equity(events, sessions)
-    ignored = sorted({str(d.date()) for d in (event_day(e) for e in events if e["kind"] == "account")
-                      if d.weekday() < 5 and unlisted(d, sessions)})
+    ignored = sorted({str(event_day(e).date()) for e in events
+                      if e["kind"] == "account" and event_day(e).weekday() < 5 and undated(e, sessions)})
     if ignored:
-        print(f"Equity ignored for runs on {ignored}: no {BENCHMARK} row for those days. Expected on exchange holidays; "
-              "otherwise the download has a gap, so run again.")
+        print(f"Equity ignored for runs on {ignored}: the {BENCHMARK} download has no row for those days, or ends too "
+              "early to date them. Expected on exchange holidays; otherwise run again.")
     before = equity[equity.index < start]
     compared = None
     print(f"\n=== {name}: live paper vs backtest from {start.date()} ===")
@@ -220,17 +247,26 @@ def report_strategy(
         print(f"Equity not compared: no equity logged before {start.date()}, so there is no starting value.")
     else:
         init = before.iloc[-1]
-        shadow = shadow_fn(start, init, [reset_day(e) for e in events if e["kind"] == "manual_reset"])
-        both = pd.DataFrame({"live": equity, "backtest": shadow}).dropna()
-        if both.empty:
-            print("Backtest: no day to compare yet (prices or logged equity do not reach the first trade day). "
-                  "Run again after the next daily run.")
+        resets = reset_days(events)
+        logged = sum(e["kind"] == "manual_reset" for e in events)
+        if logged:
+            print(f"{logged} manual reset(s) logged; replayed in the backtest from "
+                  f"{[str(d.date()) for d in resets]}, {logged - len(resets)} not yet (no later --submit run in time).")
+        try:
+            shadow = shadow_fn(start, init, resets)
+        except ShadowUnavailable as e:  # the fills below and the other strategy do not depend on it
+            print(f"Equity not compared: the backtest failed: {e}")
         else:
-            both["gap %"] = (both["live"] / both["backtest"] - 1) * 100
-            print(both.tail(15).round(2).to_string())
-            last = both.iloc[-1]
-            print(f"Return from {init:,.0f} through {both.index[-1].date()}: live {last.live / init - 1:+.2%}, "
-                  f"backtest {last.backtest / init - 1:+.2%}, gap {last['gap %']:+.2f} pts")
+            both = pd.DataFrame({"live": equity, "backtest": shadow}).dropna()
+            if both.empty:
+                print("Backtest: no day to compare yet (prices or logged equity do not reach the first trade day). "
+                      "Run again after the next daily run.")
+            else:
+                both["gap %"] = (both["live"] / both["backtest"] - 1) * 100
+                print(both.tail(15).round(2).to_string())
+                last = both.iloc[-1]
+                print(f"Return from {init:,.0f} through {both.index[-1].date()}: live {last.live / init - 1:+.2%}, "
+                      f"backtest {last.backtest / init - 1:+.2%}, gap {last['gap %']:+.2f} pts")
         compared = equity.loc[before.index[-1]:]
 
     slip = fill_slippage(events, load_raw_closes(sorted({e["symbol"] for e in traded}), start))
@@ -269,6 +305,7 @@ def main() -> None:
         eq = report_strategy("QQQ trend", TREND_LOG_DIR, trend_shadow, "python trend_live.py --submit", bench.index)
         if eq is not None:
             live_eq["trend"] = eq
+    h2h = pd.DataFrame()
     if len(live_eq) == 2:
         h2h = head_to_head(live_eq["momentum"], live_eq["trend"], ("momentum", "trend"))
         if len(h2h):
@@ -276,6 +313,8 @@ def main() -> None:
                   f"(each account's own equity, rebased) ===")
             print(h2h.round(4).to_string())
             print("Weeks, not days, before this means anything: one month of paper results is noise.")
+    if args.strategy == "both" and (len(live_eq) < 2 or h2h.empty):
+        print("\nHead to head not shown: it needs two days both accounts have equity for, from their first trades.")
 
 
 if __name__ == "__main__":
