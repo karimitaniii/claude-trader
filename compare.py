@@ -63,7 +63,8 @@ def live_equity(events: list[dict], sessions: pd.DatetimeIndex) -> pd.Series:
             continue
         day = max([pd.Timestamp(e["last_bar"]), *sessions[sessions < ran][-1:]])
         rows[day] = e["last_close_equity"]
-    return pd.Series(rows, dtype=float).sort_index()
+    # the explicit index keeps an empty result comparable with dates
+    return pd.Series(list(rows.values()), index=pd.DatetimeIndex(list(rows)), dtype=float).sort_index()
 
 
 def executions(events: list[dict]) -> list[dict]:
