@@ -175,7 +175,7 @@ Next:
 - Open from the PR #19/#20 reviews: no order reconciliation; an `order_final` event is logged twice if only its alert
   write fails; missing keys or a failing `--reset-kill-switch` log no alert; a corrupt state file stops the run with
   no alert and no liquidation; the QQQ / stray-position guards exit with status 0; broker errors outside the account
-  check are logged in full and could contain account details. The rest of `AUDIT.md` is also open.
+  check are logged in full and could contain account details. The rest of `AUDIT-OPEN.md` is also open.
 - Open from PR #21: the history abort has no override; a day missing from both downloads goes undetected.
 - Open question: Step 7 (LLM layer) only after weeks to months of paper results. Idea for then: free SEC EDGAR
   8-K / 10-Q feeds as data inputs, with LLM outputs logged live to avoid training-data look-ahead.
@@ -184,7 +184,7 @@ Next:
 
 Full wording: `I_DONT_LIKE.md` (master list). Wishes only: none is built, and none authorizes a change to trading
 behavior. The rules above still apply (an LLM never sizes or orders; follow the `DECISIONS.md` checklist).
-- First priority (agreed): the 12-01 paper trades, fixing what could go wrong there (`AUDIT.md`) before new features.
+- First priority (agreed): the 12-01 paper trades, fixing what could go wrong there (`AUDIT-OPEN.md`) before new features.
 - Run without the user's laptop: scheduled in the cloud (Claude Code, AWS, DigitalOcean or other; undecided).
 - Replace equal weights: hold more of the stocks expected to rise more (estimate method undecided).
 - Add an AI/LLM layer.
