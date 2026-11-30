@@ -53,14 +53,9 @@ lines with that dry run (item 2); after any failure stop and follow `RUNBOOK.md`
 
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
-| 11 | Fills are logged only by a later run looking back 7 days (A26). `compare.py` then says to run `--submit` when one more run after the fill is what is needed (CX) | `live.py:148`, `compare.py:131` | C | Low | After |
+| 11 | Fills are logged only by a later run looking back 7 days (A26). `compare.py` now says so and lists submitted orders with no logged outcome; the lookback is unchanged | `live.py:148` | C | Low | After |
 | 12 | `done_for_day` is treated as final, so a later `filled` is never logged (A30) | `live.py:147` | R with a fake; whether Alpaca does this is unverified | Low | After |
 | 13 | A partly filled trend entry is never topped up: any QQQ holding counts as invested (A34). Documented in `RUNBOOK.md:227` | `trend_live.py:57-60` | R (a partial closing-auction fill is unverified) | Medium | After |
-| 14 | Fill slippage is blank or wrong: prices are cached per set of filled symbols and never refreshed, and the reference is the dividend- and split-adjusted close (A7) | `compare.py:57-61, 148`, `data.py:50-51` | R (no refresh, NaN close); adjusted-close part C | Medium | After |
-| 15 | Partly filled orders that end `canceled` or `expired` are left out of fills, slippage and the start date (A13). They still show as `order_final` and alerts | `compare.py:54, 123, 134` | R | Medium | After |
-| 16 | Equity is filed under the price bar's date. A one-day-late download on a no-rebalance run overwrites the earlier day, since the session check comes after (A14) | `compare.py:41`, `live.py:303, 315`, `trend_live.py:135, 146` | R: no alert, equity keyed to the older day | Medium | After |
-| 17 | Shadow backtests differ from live: trend shadow has no kill switch, neither replays a reset, a cache ending before the first fill gives an empty table without a message, and no prior month raises a bare `KeyError` (A15) | `compare.py:65-103, 138-146` | R: shadow fell 39% with no kill; `KeyError` | Medium | After |
-| 18 | Head-to-head includes dry-run days before the first fill (A35) | `compare.py:153, 173-174` | R | Medium | After |
 | 19 | A mid-month first trade makes the shadow use a different trend day from live (A39) | `compare.py:72-74`, `risk.py:172`, `live.py:342` | C | Low | After (not if the first trade is 12-01) |
 
 ## Then: live-path protection
@@ -109,12 +104,9 @@ All Low, none changes behaviour. Only `RUNBOOK.md` rows are worth reading before
 | `RUNBOOK.md:120` | `signal` only on rebalance days | the trend runner logs it on normal days |
 | `RUNBOOK.md:124` | `no_orders` = already at target | trend also uses it for "already submitted today" |
 | `RUNBOOK.md:101-102` | 15:35 is in both runner headers | not in `trend_live.py` |
-| `RUNBOOK.md:263-264` | a later daily run fills in today's close | false for momentum (item 14) |
 | `RUNBOOK.md:282`, `CLAUDE.md` known items | earnings errors skip names silently | exceptions are printed; only empty replies are silent (CX) |
 | `live.py:8` | reset re-arms at current equity | previous-close equity |
 | `trend_live.py:3` | holds 100% QQQ | 98% target (lines 15-16 say so) |
-| `compare.py:7` | "5 bps + 5 bps fees" | 5 bps slippage + 5 bps fees |
-| `compare.py:14` | trend shadow mirrors the live runner | no kill switch (item 17) |
 | `risk.py:103` | kill switch has cooldown and trend re-arm | default is a manual-reset hard stop |
 | `broker.py:5` | keys `ALPACA_API_KEY/SECRET_KEY` | also the `ALPACA_TREND_*` pair |
 | `broker.py:22` | a same-day re-run cannot double-submit | untested here |
@@ -134,6 +126,11 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 
 | Finding | Fix | Fixed by | Check |
 |---|---|---|---|
+| Item 14: slippage uses freshly downloaded unadjusted closes; fills without a close are reported | `compare.py` | `fix/compare-report` | tests |
+| Item 15: partly filled orders count in slippage and the start date | `compare.py` | `fix/compare-report` | tests |
+| Item 16: equity is filed under the session before the run; non-trading-day runs are skipped | `compare.py` | `fix/compare-report` | tests |
+| Item 17: trend shadow has the kill switch, both replay resets, no-overlap and no-prior-month cases say why | `compare.py` | `fix/compare-report` | tests |
+| Item 18: head to head starts at the close before the first trade | `compare.py` | `fix/compare-report` | tests |
 | Item 1, CC missed 1: truncated stock history silently changed the picks | momentum aborts when a then-member has no price on a lookback or skip day; later joiners only alert; a day missing from both downloads is item 8 | #21 | tests, C |
 | Docs: `CLAUDE.md` said 76 tests pass | corrected | #22, #23 | C |
 | A1 dry run hid the orders | `planned_order` line per order, before anything is sent | #19 | tests |

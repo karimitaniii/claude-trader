@@ -131,6 +131,32 @@ def test_kill_switch_liquidates_next_day_and_overrides_strategy():
     assert run.equity.iloc[-1] == pytest.approx(run.equity.iloc[31])  # in cash afterwards
 
 
+def test_manual_reset_resumes_trading_from_the_next_trading_day():
+    idx = pd.bdate_range("2026-01-01", periods=8)  # idx[7] is a Monday
+    close = pd.DataFrame({"A": [100.0] + [60.0] * 7}, index=idx)
+    targets = pd.DataFrame(np.nan, index=idx, columns=["A"])
+    targets.iloc[[0, 4, 7]] = 1.0
+    lim = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
+    args = (close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0)
+    assert np.isnan(run_with_risk(*args).orders.iloc[7, 0])  # killed on idx[1], stays out
+    sunday = idx[7] - pd.Timedelta(days=1)
+    assert sunday not in idx
+    run = run_with_risk(*args, resets=[sunday])
+    assert np.isnan(run.orders.iloc[4, 0])  # not before the reset
+    assert run.orders.iloc[7, 0] == pytest.approx(1.0)
+
+
+def test_reset_restarts_the_peak_at_current_equity_and_cancels_a_pending_liquidation():
+    idx = pd.bdate_range("2026-01-01", periods=6)
+    close = pd.DataFrame({"A": [100.0] + [60.0] * 5}, index=idx)
+    targets = pd.DataFrame(np.nan, index=idx, columns=["A"])
+    targets.iloc[[0, 4]] = 1.0
+    lim = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
+    run = run_with_risk(close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0, resets=[idx[2]])
+    assert list(run.events["rule"]) == ["kill"]            # no liquidation, and no second kill from the old peak
+    assert run.orders.iloc[4, 0] == pytest.approx(1.0)
+
+
 def test_costs_are_charged_on_traded_notional():
     close, targets, bench = make_market(crash_at=60)
     run = run_with_risk(close, targets, pd.Series({"A": "x", "C": "y"}), bench, NO_LIMITS, cost_rate=0.001)

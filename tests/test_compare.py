@@ -6,15 +6,37 @@ import pytest
 import compare
 
 
+def _account(ts, last_bar, equity):
+    return {"ts": ts, "kind": "account", "last_bar": last_bar, "last_close_equity": equity}
+
+
+SESSIONS = pd.bdate_range("2026-11-30", "2026-12-04")
+
+
 def test_read_events_and_live_equity(tmp_path):
     lines = [
-        {"kind": "account", "last_bar": "2026-12-01", "last_close_equity": 100000.0},
-        {"kind": "account", "last_bar": "2026-12-02", "last_close_equity": 101000.0},
-        {"kind": "account", "last_bar": "2026-12-02", "last_close_equity": 101000.0},  # second run same day
+        _account("2026-12-02T15:00:00+00:00", "2026-12-01", 100000.0),
+        _account("2026-12-03T15:00:00+00:00", "2026-12-02", 101000.0),
+        _account("2026-12-03T16:00:00+00:00", "2026-12-02", 101000.0),  # second run same day
     ]
     (tmp_path / "2026-12-03.jsonl").write_text("\n".join(json.dumps(l) for l in lines) + "\n")
-    eq = compare.live_equity(compare.read_events(tmp_path))
+    eq = compare.live_equity(compare.read_events(tmp_path), SESSIONS)
     assert eq.to_dict() == {pd.Timestamp("2026-12-01"): 100000.0, pd.Timestamp("2026-12-02"): 101000.0}
+
+
+def test_live_equity_late_download_does_not_overwrite_the_earlier_day():
+    events = [_account("2026-12-02T15:00:00+00:00", "2026-12-01", 100000.0),
+              _account("2026-12-03T15:00:00+00:00", "2026-12-01", 101000.0)]  # 12-02 bar not delivered yet
+    eq = compare.live_equity(events, SESSIONS)
+    assert eq.to_dict() == {pd.Timestamp("2026-12-01"): 100000.0, pd.Timestamp("2026-12-02"): 101000.0}
+
+
+def test_live_equity_skips_weekend_and_holiday_runs():
+    sessions = pd.to_datetime(["2026-11-25", "2026-11-27", "2026-11-30"])
+    events = [_account("2026-11-27T15:00:00+00:00", "2026-11-25", 100000.0),
+              _account("2026-11-26T15:00:00+00:00", "2026-11-25", 1.0),   # Thanksgiving
+              _account("2026-11-28T15:00:00+00:00", "2026-11-27", 2.0)]   # Saturday
+    assert compare.live_equity(events, sessions).to_dict() == {pd.Timestamp("2026-11-25"): 100000.0}
 
 
 def test_fill_slippage_sign_buy_and_sell():
@@ -76,3 +98,201 @@ def test_head_to_head_rebases_to_first_common_date():
     assert out.loc["a", "return"] == pytest.approx(99.0 / 110.0 - 1)
     assert out.loc["b", "return"] == pytest.approx(0.05)
     assert out.loc["a", "max drawdown"] == pytest.approx(99.0 / 110.0 - 1)
+
+
+def _order(kind, cid, filled, price, status):
+    return {"ts": "2026-12-02T15:00:00+00:00", "kind": kind, "client_order_id": cid, "symbol": cid.split("-")[2],
+            "side": "buy", "filled_qty": filled, "filled_avg_price": price, "status": status}
+
+
+def test_partly_filled_orders_count_as_executions():
+    events = [_order("order_final", "tm-20261201-A-buy", 4.0, 101.0, "canceled"),
+              _order("order_final", "tm-20261201-B-buy", 0.0, None, "rejected"),
+              _order("fill", "tm-20261202-C-buy", 5.0, 10.0, "filled")]
+    done = compare.executions(events)
+    assert [e["symbol"] for e in done] == ["A", "C"]
+    close = pd.DataFrame({"A": [100.0], "C": [10.0]}, index=pd.to_datetime(["2026-12-01"]))
+    slip = compare.fill_slippage(events, close)
+    assert slip.set_index("symbol").loc["A", "slippage_bps"] == pytest.approx(100.0)
+
+
+def _write(tmp_path, events):
+    (tmp_path / "log.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+
+
+def _no_slippage_download(monkeypatch):
+    monkeypatch.setattr(compare, "load_raw_closes", lambda symbols, start: pd.DataFrame())
+
+
+def test_report_starts_at_a_partial_fill_and_returns_equity_from_the_close_before(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-11-30T15:00:00+00:00", "2026-11-27", 90000.0),  # dry run, before trading
+                      _account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
+                      _account("2026-12-02T15:00:00+00:00", "2026-12-01", 100500.0),
+                      _order("order_final", "tm-20261201-A-buy", 4.0, 101.0, "expired")])
+    seen = {}
+
+    def shadow(start, init, resets):
+        seen.update(start=start, init=init)
+        return pd.Series({pd.Timestamp("2026-12-01"): 100400.0})
+
+    sessions = pd.bdate_range("2026-11-26", "2026-12-04")
+    eq = compare.report_strategy("X", tmp_path, shadow, "cmd", sessions)
+    assert seen == {"start": pd.Timestamp("2026-12-01"), "init": 100000.0}
+    assert list(eq.index) == list(pd.to_datetime(["2026-11-30", "2026-12-01"]))
+
+
+def test_report_says_so_when_the_backtest_has_no_overlapping_day(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled")])
+    compare.report_strategy("X", tmp_path, lambda *a: pd.Series(dtype=float), "cmd", SESSIONS)
+    assert "no day to compare yet" in capsys.readouterr().out
+
+
+def test_report_passes_manual_resets_to_the_shadow(tmp_path, monkeypatch):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled"),
+                      {"ts": "2026-12-04T01:00:00+00:00", "kind": "manual_reset", "new_peak": 1.0}])
+    seen = []
+    compare.report_strategy("X", tmp_path, lambda s, i, resets: seen.extend(resets) or pd.Series(dtype=float),
+                            "cmd", SESSIONS)
+    assert seen == [pd.Timestamp("2026-12-04")]  # 20:00 New York on 12-03: after that day's close
+
+
+def _crash():
+    # up for 60 days, -30% on day 50 (kill), then back far above the average from day 52
+    return _bench([100.0] * 50 + [70.0, 70.0] + [130.0 + i for i in range(8)])
+
+
+def test_shadow_trend_kill_switch_sells_at_the_next_close_and_stays_out():
+    px = _crash()
+    eq = compare.shadow_trend_equity(px, px.index[35], 100_000.0, window=30, target_weight=0.98, cost_rate=0.0)
+    after_sale = 100_000.0 * (1 - 0.98 * 0.3)
+    assert eq.iloc[-1] == pytest.approx(after_sale)  # never re-enters despite QQQ above its average
+
+
+def test_shadow_trend_replays_a_manual_reset():
+    px = _crash()
+    eq = compare.shadow_trend_equity(px, px.index[35], 100_000.0, window=30, target_weight=0.98, cost_rate=0.001,
+                                     resets=[px.index[55]])
+    flat = eq.loc[px.index[54]]
+    assert eq.loc[px.index[55]] == pytest.approx(flat * (1 - 0.98 * 0.001))  # bought back on the reset day
+
+
+def test_shadow_trend_is_empty_when_prices_end_before_the_first_trade():
+    px = _bench([100.0] * 40)
+    assert compare.shadow_trend_equity(px, px.index[-1] + pd.Timedelta(days=3), 1.0, window=30).empty
+
+
+def _universe(monkeypatch, dates):
+    """Eight rising stocks; returns a rising benchmark on the same days."""
+    close = pd.DataFrame({s: [100.0 + i * (n + 1) / 10 for i in range(len(dates))]
+                          for n, s in enumerate("ABCDEFGH")}, index=dates)
+    monkeypatch.setattr(compare, "load_universe", lambda kind, refresh=False: (close, None))
+    monkeypatch.setattr(compare, "unpriced_members", lambda days: [])
+    return close["A"]
+
+
+def test_shadow_momentum_is_empty_when_prices_end_before_the_first_trade(monkeypatch):
+    bench = _universe(monkeypatch, pd.bdate_range("2025-01-01", "2026-11-30"))
+    assert compare.shadow_equity(bench, pd.Timestamp("2026-12-01"), 100_000.0).empty
+
+
+def test_shadow_momentum_without_a_prior_month_fails_with_a_message(monkeypatch):
+    bench = _universe(monkeypatch, pd.bdate_range("2026-12-01", "2026-12-04"))
+    with pytest.raises(ValueError, match="no price data before"):
+        compare.shadow_equity(bench, pd.Timestamp("2026-12-01"), 100_000.0)
+
+
+def test_shadow_momentum_fails_on_an_empty_stock_download(monkeypatch):
+    bench = _universe(monkeypatch, pd.DatetimeIndex([]))
+    with pytest.raises(ValueError, match="stock download is empty"):
+        compare.shadow_equity(bench, pd.Timestamp("2026-12-01"), 100_000.0)
+
+
+def test_shadow_momentum_fails_when_the_first_signal_cannot_be_computed(monkeypatch):
+    bench = _universe(monkeypatch, pd.bdate_range("2026-09-01", "2026-12-04"))  # too short for 252 days
+    with pytest.raises(ValueError, match="no momentum signal"):
+        compare.shadow_equity(bench, pd.Timestamp("2026-12-01"), 100_000.0)
+
+
+def test_shadow_momentum_starts_at_the_first_trade_with_the_previous_month_end_picks(monkeypatch, capsys):
+    bench = _universe(monkeypatch, pd.bdate_range("2025-01-01", "2026-12-04"))
+    monkeypatch.setattr(compare, "unpriced_members", lambda days: ["ZZZ"])
+    start = pd.Timestamp("2026-12-02")
+    eq = compare.shadow_equity(bench, start, 100_000.0)
+    assert eq.index[0] == start
+    invested = 8 * 0.125  # top 8 equal weight, under every cap
+    assert eq.iloc[0] == pytest.approx(100_000.0 * (1 - invested * (compare.FEES + compare.SLIPPAGE)))
+    assert eq.iloc[-1] > eq.iloc[0]
+    assert "ZZZ" in capsys.readouterr().out  # a gap in the download is announced
+
+
+def test_shadow_momentum_uses_the_sell_off_rule_from_the_given_benchmark(monkeypatch):
+    bench = _universe(monkeypatch, pd.bdate_range("2025-01-01", "2026-12-04"))
+    falling = pd.Series(range(len(bench), 0, -1), index=bench.index, dtype=float)
+    eq = compare.shadow_equity(falling, pd.Timestamp("2026-12-02"), 100_000.0)
+    assert eq.iloc[0] == pytest.approx(100_000.0 * (1 - 0.5 * (compare.FEES + compare.SLIPPAGE)))
+
+
+def test_shadow_trend_is_empty_when_the_first_trade_day_is_missing():
+    px = _bench([100.0] * 40)
+    assert compare.shadow_trend_equity(px.drop(px.index[35]), px.index[35], 1.0, window=30).empty
+
+
+def test_executions_keep_one_event_per_order():
+    twice = [_order("order_final", "tm-20261201-A-buy", 4.0, 101.0, "canceled")] * 2
+    assert len(compare.executions(twice)) == 1
+
+
+def test_raw_report_names_submitted_orders_without_an_outcome(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [{"ts": "2026-12-01T15:00:00+00:00", "kind": "order_submitted",
+                       "client_order_id": "tm-20261201-A-buy"}])
+    assert compare.report_strategy("X", tmp_path, None, "cmd", SESSIONS) is None
+    out = capsys.readouterr().out
+    assert "1 submitted order(s) with no logged outcome" in out and str(tmp_path) in out
+
+
+def test_report_does_not_compare_without_equity_from_before_the_first_trade(tmp_path, monkeypatch, capsys):
+    _no_slippage_download(monkeypatch)
+    _write(tmp_path, [_account("2026-12-02T15:00:00+00:00", "2026-12-01", 100500.0),
+                      _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled")])
+    assert compare.report_strategy("X", tmp_path, None, "cmd", SESSIONS) is None
+    out = capsys.readouterr().out
+    assert "no equity logged before 2026-12-01" in out
+    assert "have no close" in out  # slippage is still reported
+
+
+@pytest.mark.parametrize("ts, expected", [
+    ("2026-12-02T20:59:00+00:00", "2026-12-02"),  # 15:59 New York: before the close
+    ("2026-12-02T21:00:00+00:00", "2026-12-03"),  # 16:00: the first day it can affect is the next one
+])
+def test_reset_day_moves_on_after_the_close(ts, expected):
+    assert compare.reset_day({"ts": ts}) == pd.Timestamp(expected)
+
+
+def test_live_equity_keeps_a_run_made_after_the_last_downloaded_session():
+    events = [_account("2026-12-07T15:00:00+00:00", "2026-12-04", 7.0),   # Monday, download ends Friday
+              _account("2026-12-05T15:00:00+00:00", "2026-12-04", 5.0)]   # Saturday after the last session
+    assert compare.live_equity(events, SESSIONS).to_dict() == {pd.Timestamp("2026-12-04"): 7.0}
+
+
+def test_main_refuses_a_short_benchmark_and_passes_it_to_both_shadows(monkeypatch):
+    today = pd.Timestamp.now(tz="America/New_York").normalize().tz_localize(None)
+    days = pd.bdate_range(end=today - pd.Timedelta(days=1), periods=250)
+    frame = pd.DataFrame({"QQQ": range(1, 251)}, index=days, dtype=float)
+    monkeypatch.setattr("sys.argv", ["compare.py"])
+    monkeypatch.setattr(compare, "load_prices", lambda *a, **k: frame.iloc[-100:])
+    with pytest.raises(SystemExit, match="QQQ download"):
+        compare.main()
+    monkeypatch.setattr(compare, "load_prices", lambda *a, **k: frame)
+    seen = []
+    monkeypatch.setattr(compare, "shadow_equity", lambda bench, s, i, r: seen.append(("m", len(bench), r)))
+    monkeypatch.setattr(compare, "shadow_trend_equity",
+                        lambda bench, s, i, resets=(): seen.append(("t", len(bench), resets)))
+    monkeypatch.setattr(compare, "report_strategy", lambda name, d, fn, cmd, sessions: fn(days[-1], 1.0, ["r"]))
+    compare.main()
+    assert seen == [("m", 250, ["r"]), ("t", 250, ["r"])]

@@ -260,8 +260,18 @@ strategies:
 python compare.py --strategy both
 ```
 
-Today's price is never cached, so a fill from today shows no close (NaN slippage) until a later daily run
-refreshes the prices.
+It downloads fresh prices on every run (QQQ, the index members, and unadjusted closes for the filled symbols) and
+stops if the QQQ download is empty, short or stale. It also stops if the stock download cannot produce the first
+signal. A `WARNING: no price for ...` line means the backtest figures may be wrong: run it again. It writes the same
+price cache the runners use, so run it after the daily runs, not at the same time. What to expect:
+
+- A fill from today shows no close (NaN slippage) and is left out of the mean; run it again another day.
+- The equity table needs a daily run after the first fill day. Until then it says there is no day to compare yet.
+- Partly filled orders that ended canceled or expired count in the slippage table and the start date.
+- Equity from runs on weekends and exchange holidays is ignored (a holiday run is overwritten by the next one).
+- Submitted orders with no logged fill or final status are listed and left out.
+- Without equity logged before the first trade, only the fills are reported.
+- The shadow backtests apply the kill switch and replay logged manual resets.
 
 Read the output together. Early on, there are few fills, so expect little signal from one week. Use the
 `--strategy momentum` or `--strategy trend` flags to look at one strategy at a time.
@@ -280,4 +290,4 @@ python -m pytest
 - `report.py` "today's picks" ignores the live kill-switch state.
 - `trend_live.py` redirects `live.LOG_DIR` while it runs.
 - `analysis/earnings.py` skips names silently on download errors.
-- `compare.py`'s shadow backtest uses cached prices.
+- `compare.py`'s shadow backtest checks its price download for fewer kinds of gap than `live.py` does.

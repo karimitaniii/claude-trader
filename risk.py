@@ -21,6 +21,7 @@ Timing follows the project rule: anything decided from day t's close trades at d
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -143,12 +144,14 @@ def run_with_risk(
     limits: RiskLimits,
     cost_rate: float,
     init_cash: float = 100_000.0,
+    resets: Sequence[pd.Timestamp] = (),
 ) -> RiskRun:
     """Walk forward day by day, applying the risk layer to the strategy's target rows.
 
     `targets` follows the strategy convention: a non-NaN row on day i is an order to trade at
     day i's close, computed from day i-1's close. The risk layer therefore uses day i-1's trend
     state for those rows. Costs (fees + slippage) are charged on traded notional at `cost_rate`.
+    `resets` replays manual kill-switch resets: each applies before trading on that day, or the next trading day.
     """
     px = close.to_numpy(dtype=float)
     tgt = targets.reindex(index=close.index, columns=close.columns).to_numpy(dtype=float)
@@ -161,7 +164,12 @@ def run_with_risk(
     equity = np.empty(len(close))
     events: list[tuple[pd.Timestamp, str, str]] = []
 
+    reset_rows = set(close.index.searchsorted(pd.DatetimeIndex(resets)))
+
     for i, day in enumerate(close.index):
+        if i > 0 and i in reset_rows:
+            ks.reset(equity[i - 1])
+            liquidate_next = False
         prices = np.nan_to_num(px[i])
         value = cash + float(shares @ prices)
         new_w = None
