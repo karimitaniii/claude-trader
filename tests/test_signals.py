@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from signals import equal_weights, target_weights
+from signals import equal_weights, target_weights, targets_from_signal_day
 
 
 def synthetic_prices(n_days: int = 600, n_assets: int = 10, seed: int = 0) -> pd.DataFrame:
@@ -101,3 +101,11 @@ def test_weekly_and_daily_rebalance_dates_and_no_look_ahead():
     bumped = close.copy()
     bumped.iloc[-1] *= 2
     pd.testing.assert_frame_equal(d, target_weights(bumped, top_n=4, lookback=126, skip=21, freq="D"))
+
+
+def test_picks_the_strongest_momentum_names():
+    idx = pd.bdate_range("2015-01-01", periods=200)
+    daily = {"FLAT": 0.0, "BEST": 0.003, "WORST": -0.003, "SECOND": 0.002}
+    close = pd.DataFrame({name: 100 * np.exp(rate * np.arange(len(idx))) for name, rate in daily.items()}, index=idx)
+    picked = targets_from_signal_day(close, idx[-1], top_n=2, lookback=126, skip=21)
+    assert picked[picked > 0].to_dict() == {"BEST": 0.5, "SECOND": 0.5}

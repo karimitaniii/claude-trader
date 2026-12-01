@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from universe import coverage_report, membership_matrix, parse_years, tech_intervals
+from universe import coverage_report, membership_matrix, parse_years, symbol_groups, tech_intervals
 
 YEARS = {
     2020: {"tickers_on_Jan_1": ["AAA", "BBB", "FB"], "changes": {"2020-03-02": {"difference": ["BBB"], "union": ["CCC"]}}},
@@ -71,3 +71,9 @@ def test_unpriced_members_flags_missing_and_stale_prices_only_for_members(monkey
     assert universe.unpriced_members(list(days)) == ["GONE", "STALE"]
     # any symbol, member or not: LEFT has no price column at all
     assert universe.unpriced_symbols(["OK", "STALE", "LEFT"], days[1]) == ["LEFT", "STALE"]
+
+
+def test_semi_equipment_counts_toward_the_semis_cap():
+    sector_map = pd.DataFrame({"ticker": ["CHIP", "TOOL", "BOX"], "category": ["semis", "semi_equipment", "hardware"]})
+    groups = symbol_groups(["CHIP", "TOOL", "BOX", "NEW"], sector_map)
+    assert list(groups) == ["semis", "semis", "hardware", "other"]

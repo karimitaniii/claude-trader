@@ -10,9 +10,21 @@ Item numbers are kept when an item closes. Items 44 and 45 come from the 2026-12
 
 ## How it was checked
 
+2026-12-01, with #28 merged into the submit-safety changes: 390 tests pass.
+
 2026-12-01, on `6a63813` plus the submit-safety changes (items 4-7): 365 tests pass. The new tests for the fixed
 behaviour failed before the change. Fake brokers, and the installed Alpaca SDK with every HTTP request faked: no Alpaca
 call, `--submit`, reset or key access. How Alpaca itself behaves is still untested.
+
+2026-12-01, on `6a63813` plus the live-wiring tests (item 20): 355 tests pass. Nineteen deliberate bugs were put into a
+scratch copy, one at a time. All ten on the live runners and their risk limits were caught; nine survived (item 20).
+A changed kill-switch threshold, then a changed trend average, a trend order sized on an old price and a tighter
+hardware cap also survived at first (the last three found by review); tests now catch all four. The reviews posted on
+#28 found more survivors: a wrong momentum skip, a momentum trend average other than 200 days, another universe or a
+cached download in a runner, momentum `--offline` writing real logs and a trend order sized on the average. After more
+tests, a run of 20 live-path bugs (these among them) caught all 20. One more change on the live path passes by
+design: automatic kill re-arm does nothing, because the runners never pass it the trend signal. Fake brokers and
+downloads only: no Alpaca call, `--submit`, reset or key access; research scripts and backtests not rerun.
 
 2026-12-01, on `66d972f`: 330 tests pass. Eight deliberate bugs in the shadow start and start equity were put into a
 scratch copy: five caught, three survived (item 20). Items 39-43 come from the reviews of #26 and the current code.
@@ -46,7 +58,7 @@ less likely case, or wrong numbers. **Low** = small or unlikely. No open item ra
 | 2 | `--submit` downloads and plans again, then sends with no confirmation, so it can differ from the reviewed dry run (CC missed 2, CX). Printing and the runbook warning exist; nothing binds the two plans | `live.py:290-292, 350-354`, `trend_live.py:125, 148-153`, `RUNBOOK.md:62-64` | C | Medium | Yes |
 | 3 | A month counts as rebalanced when orders are accepted; later rejected or expired orders are not retried (A2). Manual recovery is documented. Decided 2026-12-01: no automatic retry | `live.py:354-355`, `RUNBOOK.md:223-225` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
 | 8 | An empty broker calendar passes the freshness check, and a month-end row missing from both the stock and QQQ downloads silently moves the signal day earlier (A31, CX). A day missing from only one download now aborts (#21) | `live.py:183-189, 192-203, 317, 322-330`, `broker.py:90` | R: with 10-30 missing from both, signal day became 10-29, no alert | Low | Yes |
-| 9 | A missing state file silently starts un-killed with no month recorded; a corrupt one stops the run with nothing logged (A12). Saving is now atomic (fixed part) | `live.py:101-104, 261`, `trend_live.py:65-68, 95` | R: both | Medium | Yes, if `state/` is touched |
+| 9 | A missing state file silently starts un-killed with no month recorded; a corrupt one stops the run with nothing logged (A12). Saving is now atomic (fixed part). A state file that is valid JSON but lacks a key (for example `{}`) also stops the run, with a `KeyError` | `live.py:101-104, 261`, `trend_live.py:65-68, 95` | R: both | Medium | Yes, if `state/` is touched |
 | 10 | Momentum sizes on the previous close at up to 100% gross, no cash buffer (VS). Already listed as a known item | `live.py:81, 350` | C | Low | Yes, if exposure is near 100% |
 
 Manual checks for 12-01 that need no code (CC, CX): dry run on 12-01 and review the picks (a dry run dated 11-30 or
@@ -64,11 +76,11 @@ for those too.
 | 13 | A partly filled trend entry is never topped up: any QQQ holding counts as invested (A34). Documented in `RUNBOOK.md:227` | `trend_live.py:57-60` | R (a partial closing-auction fill is unverified) | Medium | After |
 | 19 | A mid-month first trade makes the shadow use a different trend day from live (A39) | `compare.py` `shadow_equity`, `risk.py:191`, `live.py:342` | C | Low | After (not if the first trade is 12-01) |
 
-## Then: live-path protection
+## Then: protection and state
 
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
-| 20 | Tests still miss live wiring (A5). Surviving bugs: sell-off rule off, all risk limits off, trend taken from the last bar, eligibility ignored, strategy parameters changed, kill update on every run (harmless under the hard stop), trend `--offline` writing real state. Research survivors: backtest costs zero, `call_seq`, walk-forward look-ahead and picks-worst, momentum picks worst, semi equipment leaving the semis cap, the start equity of both shadows, the report taking its start from the last trade, dead names kept, risk variants ignoring the risk layer. Do before the next live-code change | `tests/test_live.py:87-97` (fixture: all "software", rising benchmark) and the modules named | R: 17 of 37 survived on 11-27; on 11-30 all 10 retried survived (sell-off rule off, all limits off, trend from last bar, eligibility ignored, parameters changed, trend `--offline` state, backtest costs zero, `call_seq`, semi equipment cap, shadow start equity). 12-01: the three start bugs named here still survive; the other shadow start bugs tried are now caught | Medium | No |
+| 20 | Tests miss research and report wiring (A5; the live-runner part is fixed). Surviving bugs: backtest costs zero, `call_seq` removed, walk-forward look-ahead and picks-worst, the start equity of both shadows, the report taking its start from the last trade, dead names kept, risk variants ignoring the risk layer. Not tried again: the kill switch updating on every run (harmless under the hard stop) | `backtest.py`, `walkforward.py`, `compare.py`, `universe.py` | R: all nine survived on 12-01 | Medium | No |
 | 21 | Kill-switch reset works when nothing was killed and lowers the peak (A11). The runbook says only reset after a kill; the code does not enforce it | `live.py:378-385`, `trend_live.py:179-188`, `risk.py:127-129` | R | Medium | No |
 | 22 | The high-water mark only sees days the runner ran; no alert after a gap (A25). `RUNBOOK.md:233` now says to run daily | `live.py:271-275`, `trend_live.py:107-110` | C | Medium | No |
 | 23 | State is not tied to an account (A28, A12). The account guard stops swapped keys; swapping keys and numbers together, or replacing an account without deleting state, still applies the old peak and kill flag. Documented in `RUNBOOK.md:28-30` | `live.py:101-104`, `trend_live.py:65-68` | C | Low | No |
@@ -147,6 +159,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 
 | Finding | Fix | Fixed by | Check |
 |---|---|---|---|
+| Item 20 (live part): tests now fail if the live runner drops the sell-off rule or a cap, reads the trend from the wrong day, ignores membership, changes its parameters (skip included), sizes from the raw targets, picks the weakest names, lets semi equipment out of the semis cap, or moves either runner's 25% kill threshold; if either runner uses another average than 200 days, loads cached data or writes real state or logs in an `--offline` run; if the momentum runner loads another universe; or if the trend runner sizes on an old price, an unfinished price or the average | `tests/test_live.py`, `tests/test_trend_live.py`, `tests/test_signals.py`, `tests/test_universe.py`; no production code changed | #28 | tests, R |
 | Item 4: after a refused order, any later `--submit` re-sized the portfolio | neither runner sends a second rebalance or trend batch the day one was attempted. A retry on a later day still plans from the current positions, so it can include small resizing orders (kept, documented in the runbook) | branch `fix/submit-safety` | tests |
 | Item 5: a killed run recorded nothing about accepted orders | the day is saved before the first order is sent; if it cannot be saved, nothing is sent | branch `fix/submit-safety` | tests |
 | Item 6: buys were sent after a failed sell | the other sells are still attempted, no buy is sent. "Failed" means refused or no reply at submit time, not a later rejection | branch `fix/submit-safety` | tests |
@@ -182,7 +195,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 - **CC and CX corrections to `AUDIT.md`'s text**: A5's "no cap ever fires" and "helper compared with itself" are
   overstated, and a trend `main()` guard test existed; "costs applied in every research path" is wrong (item 31);
   risk-loop vs vectorbt gap measured 0.10-0.16%, not 0.13%; 14 CodeRabbit findings claimed but 13 listed (the missing
-  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26 and 365 with the submit-safety changes.
+  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26, 355 after #28 and 390 with the submit-safety changes as well.
 - **CX on A3, A13, A16, A19, A23, A24, VS on A3**: wording qualifications, folded into the items above.
 - **Priority advice** (CX, VS, CC "Must do" changes): promoting A6, A8, A19 and account checks is done (#19, #20);
   the rest is items 2-10 and the manual checks.
