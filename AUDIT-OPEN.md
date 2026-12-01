@@ -11,7 +11,7 @@ Item numbers are kept when an item closes. Items 44-47 come from the 2026-12-01 
 ## How it was checked
 
 2026-12-01, with #28 merged into the submit-safety changes and after the review of #29 (item 46 and five untested lock
-behaviours): 403 tests pass, and 407 with #30 merged in.
+behaviours): 403 tests pass, and 409 with #30 merged in and two tests added by a re-review of the date check.
 
 2026-12-01, on `6a63813` plus the submit-safety changes (items 4-7): 365 tests pass. The new tests for the fixed
 behaviour failed before the change. Fake brokers, and the installed Alpaca SDK with every HTTP request faked: no Alpaca
@@ -198,7 +198,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 - **CC and CX corrections to `AUDIT.md`'s text**: A5's "no cap ever fires" and "helper compared with itself" are
   overstated, and a trend `main()` guard test existed; "costs applied in every research path" is wrong (item 31);
   risk-loop vs vectorbt gap measured 0.10-0.16%, not 0.13%; 14 CodeRabbit findings claimed but 13 listed (the missing
-  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26, 355 after #28 and 407 with the submit-safety changes and #30 as well.
+  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26, 355 after #28 and 409 with the submit-safety changes and #30 as well.
 - **CX on A3, A13, A16, A19, A23, A24, VS on A3**: wording qualifications, folded into the items above.
 - **Priority advice** (CX, VS, CC "Must do" changes): promoting A6, A8, A19 and account checks is done (#19, #20);
   the rest is items 2-10 and the manual checks.

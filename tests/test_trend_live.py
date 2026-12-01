@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -508,24 +509,55 @@ def test_reset_is_refused_without_the_lock(monkeypatch):
     assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED
 
 
-def test_no_order_goes_once_the_new_york_date_changes(monkeypatch):
-    fake_bench(monkeypatch)
+NEXT_DAY = datetime(2026, 11, 25, 12, 0, tzinfo=live.ET)
 
+
+def moving_clock(monkeypatch):
+    """trend_live.py's clock, standing at WHEN until a test sets `.moment`. It honours the time zone asked for; asked
+    without one, it is a machine far east of New York, so code using its own date or UTC gets a different day."""
     class Clock(datetime):
         moment = WHEN
 
         @classmethod
         def now(cls, tz=None):
-            return cls.moment
+            if tz:
+                return cls.moment.astimezone(tz)
+            return cls.moment.astimezone(ZoneInfo("Pacific/Kiritimati")).replace(tzinfo=None)
 
     monkeypatch.setattr(trend_live, "datetime", Clock)
-    next_day = datetime(2026, 11, 25, 12, 0, tzinfo=live.ET)
+    return Clock
+
+
+def test_no_order_goes_once_the_new_york_date_changes(monkeypatch):
+    fake_bench(monkeypatch)
+    clock = moving_clock(monkeypatch)
     b = PaperSimBroker()
-    b.can_submit_moc = lambda: (setattr(Clock, "moment", next_day) or True, "")  # resumes the next day
+    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")  # resumes the next day
     trend_live.run(b, submit=True)
     assert b.submitted == []
     assert any(e["kind"] == "alert" and "date changed" in e["message"] for e in events())
     assert json.loads(trend_live.STATE_FILE.read_text())["last_submit_day"] is None
+
+
+def test_a_later_time_the_same_new_york_day_still_sends(monkeypatch):
+    fake_bench(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    b = PaperSimBroker()
+    evening = WHEN.replace(hour=20)  # already the next day in UTC
+    b.can_submit_moc = lambda: (setattr(clock, "moment", evening) or True, "")
+    trend_live.run(b, submit=True)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "buy")]
+    assert json.loads(trend_live.STATE_FILE.read_text())["last_submit_day"] == "2026-11-24"
+
+
+def test_a_liquidation_still_goes_after_the_date_changes(monkeypatch):
+    fake_bench(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")
+    trend_live.run(b, submit=True)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
 
 
 def test_without_the_lock_a_later_run_that_day_sends_nothing(monkeypatch):

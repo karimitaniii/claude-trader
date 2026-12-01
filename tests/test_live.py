@@ -3,6 +3,7 @@ import inspect
 import json
 import math
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -1059,13 +1060,16 @@ def test_a_failed_sell_sends_the_other_sells_but_no_buys(monkeypatch):
 # ---------- a run that resumes on another day ----------
 
 def moving_clock(monkeypatch):
-    """live.py's clock, standing at NOON until a test sets `.moment`."""
+    """live.py's clock, standing at NOON until a test sets `.moment`. It honours the time zone asked for; asked
+    without one, it is a machine far east of New York, so code using its own date or UTC gets a different day."""
     class Clock(datetime):
         moment = NOON
 
         @classmethod
         def now(cls, tz=None):
-            return cls.moment
+            if tz:
+                return cls.moment.astimezone(tz)
+            return cls.moment.astimezone(ZoneInfo("Pacific/Kiritimati")).replace(tzinfo=None)
 
     monkeypatch.setattr(live, "datetime", Clock)
     return Clock
@@ -1091,13 +1095,15 @@ def test_no_rebalance_order_goes_once_the_new_york_date_changes(monkeypatch, sen
     assert state["last_submit_day"] == ("2026-11-24" if sent else None)
 
 
-def test_a_later_time_the_same_day_does_not_stop_the_batch(monkeypatch):
+def test_a_later_time_the_same_new_york_day_still_sends(monkeypatch):
     fake_market(monkeypatch)
     clock = moving_clock(monkeypatch)
     b = PaperSimBroker()
-    b.can_submit_moc = lambda: (setattr(clock, "moment", NOON.replace(hour=15)) or True, "")
+    evening = NOON.replace(hour=20)  # already the next day in UTC
+    b.can_submit_moc = lambda: (setattr(clock, "moment", evening) or True, "")
     live.run(b, submit=True)
     assert len(b.submitted) == 3
+    assert json.loads(live.STATE_FILE.read_text())["last_submit_day"] == "2026-11-24"
 
 
 def test_a_liquidation_still_goes_after_the_date_changes(monkeypatch):
