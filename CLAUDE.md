@@ -103,11 +103,11 @@ Current files:
    improves out-of-sample results over the baseline. Log LLM outputs live to avoid
    training-data look-ahead bias in evaluation.
 
-## Status (2026-11-30)
+## Status (2026-12-01)
 
 Steps 1-5 done; step 6 started: both paper runners are set up and dry-run tested on the user's Mac; no orders
 submitted yet. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-278 tests pass.
+330 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).
@@ -117,6 +117,9 @@ submitted yet. Repo: github.com/karimitaniii/claude-trader (public on purpose, `
 - PR #21 (2026-11-30): the momentum runner aborts if a name that was a member on a lookback or skip day has no price
   then, or if dates are repeated or differ from QQQ's. Later joiners without history only warn. See `RUNBOOK.md`.
 - PR #22: agent guard hook (`.claude/hooks/guard.py`); agent docs and audits updated.
+- PR #26 (2026-12-01): `compare.py` fixes (audit items 14-18: slippage, partial fills, equity dates, kill switch and
+  manual resets in both backtests, head to head). Runners and `broker.py` unchanged. Not tried on real fills; its
+  remaining limits are items 39-43 in `AUDIT-OPEN.md`.
 
 Key results (costs on, PIT universe, 2014-02-03..2026-11-25, final closes, recomputed 2026-11-26; numbers and
 reasoning in `DECISIONS.md`):

@@ -4,10 +4,14 @@ The findings of four audit files (`AUDIT.md`, `AUDIT-CC.md`, `AUDIT-CODEX.md`, `
 against `9e82388`). Those files were removed after this list replaced them; read them with
 `git show 5363fba:AUDIT.md`. Numbers `A1`-`A39` are `AUDIT.md`'s; `CC`, `CX` and `VS` mark points the reviews added.
 First checked 2026-11-27 against `617ad82`; rechecked 2026-11-30 against `5363fba`. Line numbers are `5363fba`'s,
-except `data.py` and `risk.py` from `fix/compare-report`, which moved lines in both.
+except `data.py` and `risk.py` from #26, which moved lines in both. Items 39-43 were added 2026-12-01 against
+`66d972f` (#26) and name functions instead of lines.
 Item numbers are kept when an item closes.
 
 ## How it was checked
+
+2026-12-01, on `66d972f`: 330 tests pass. Eight deliberate bugs in the shadow start and start equity were put into a
+scratch copy: five caught, three survived (item 20). Items 39-43 come from the reviews of #26 and the current code.
 
 2026-11-30, on a scratch copy of `5363fba`:
 
@@ -63,7 +67,7 @@ lines with that dry run (item 2); after any failure stop and follow `RUNBOOK.md`
 
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
-| 20 | Tests still miss live wiring (A5). Surviving bugs: sell-off rule off, all risk limits off, trend taken from the last bar, eligibility ignored, strategy parameters changed, kill update on every run (harmless under the hard stop), trend `--offline` writing real state. Research survivors: backtest costs zero, `call_seq`, walk-forward look-ahead and picks-worst, momentum picks worst, semi equipment leaving the semis cap, shadow start and start equity, dead names kept, risk variants ignoring the risk layer. Do before the next live-code change | `tests/test_live.py:87-97` (fixture: all "software", rising benchmark) and the modules named | R: 17 of 37 survived on 11-27; on 11-30 all 10 retried survived (sell-off rule off, all limits off, trend from last bar, eligibility ignored, parameters changed, trend `--offline` state, backtest costs zero, `call_seq`, semi equipment cap, shadow start equity) | Medium | No |
+| 20 | Tests still miss live wiring (A5). Surviving bugs: sell-off rule off, all risk limits off, trend taken from the last bar, eligibility ignored, strategy parameters changed, kill update on every run (harmless under the hard stop), trend `--offline` writing real state. Research survivors: backtest costs zero, `call_seq`, walk-forward look-ahead and picks-worst, momentum picks worst, semi equipment leaving the semis cap, the start equity of both shadows, the report taking its start from the last trade, dead names kept, risk variants ignoring the risk layer. Do before the next live-code change | `tests/test_live.py:87-97` (fixture: all "software", rising benchmark) and the modules named | R: 17 of 37 survived on 11-27; on 11-30 all 10 retried survived (sell-off rule off, all limits off, trend from last bar, eligibility ignored, parameters changed, trend `--offline` state, backtest costs zero, `call_seq`, semi equipment cap, shadow start equity). 12-01: the three start bugs named here still survive; the other shadow start bugs tried are now caught | Medium | No |
 | 21 | Kill-switch reset works when nothing was killed and lowers the peak (A11). The runbook says only reset after a kill; the code does not enforce it | `live.py:378-385`, `trend_live.py:179-188`, `risk.py:127-129` | R | Medium | No |
 | 22 | The high-water mark only sees days the runner ran; no alert after a gap (A25). `RUNBOOK.md:233` now says to run daily | `live.py:271-275`, `trend_live.py:107-110` | C | Medium | No |
 | 23 | State is not tied to an account (A28, A12). The account guard stops swapped keys; swapping keys and numbers together, or replacing an account without deleting state, still applies the old peak and kill flag. Documented in `RUNBOOK.md:28-30` | `live.py:101-104`, `trend_live.py:65-68` | C | Low | No |
@@ -81,6 +85,18 @@ now says not to re-submit that day (`RUNBOOK.md:212-214`); it is part of item 4.
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
 | 29 | Index membership goes stale with no warning; `refresh=True` refreshes prices only. Newest change in the CSV is 2026-10-09 (A16; CX: an old last change does not prove it is wrong; the December reconstitution date is unchecked) | `universe.py:24, 80-83, 140-149` | C | Medium | No |
+
+## Compare report limits left after #26
+
+None places an order; each can make the weekly report wrong or incomplete.
+
+| # | Finding (source) | Where now | Check | Sev | 12-01 |
+|---|---|---|---|---|---|
+| 39 | No exchange calendar: a reset can be dated too early on a holiday or early-close day, a run just after a holiday is left out until the download moves on, and a holiday right after the last downloaded day can show wrong equity | `compare.py` `can_send_orders`, `undated`, `live_equity` | C | Low | After |
+| 40 | A `--submit` run that then aborted still dates a reset, so the backtest can re-enter before the account did. The report prints the reset days | `compare.py` `reset_days` | C | Low | After |
+| 41 | A runner run after the close may have its equity filed under the day before, and a reset made then takes the previous close as its peak. When Alpaca updates previous-close equity is unverified | `compare.py` `live_equity`, `risk.py` `replay_reset` | C | Low | After |
+| 42 | Head to head uses only days both accounts have equity for, so a drawdown on a missing day is not counted (predates #26) | `compare.py` `head_to_head` | C | Medium | After |
+| 43 | A damaged log line stops the report without naming it; the backtest does not announce its own kill; it waits a month to re-enter after some resets and warns about fewer data gaps than `live.py` | `compare.py` `read_events`, `shadow_equity` | C | Low | After |
 
 ## Research, data and cleanup
 
@@ -123,15 +139,15 @@ All Low, none changes behaviour. Only `RUNBOOK.md` rows are worth reading before
 
 ## Fixed since the audits
 
-PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec05`.
+PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec05`, PR #26 is `66d972f`.
 
 | Finding | Fix | Fixed by | Check |
 |---|---|---|---|
-| Item 14: slippage uses freshly downloaded unadjusted closes; fills without a close are reported | `compare.py` | `fix/compare-report` | tests |
-| Item 15: partly filled orders count in slippage and the start date | `compare.py` | `fix/compare-report` | tests |
-| Item 16: equity is filed under the session before the run; non-trading-day runs are skipped | `compare.py` | `fix/compare-report` | tests |
-| Item 17: trend shadow has the kill switch, both replay resets, no-overlap and no-prior-month cases say why | `compare.py` | `fix/compare-report` | tests |
-| Item 18: head to head starts at the close before the first trade | `compare.py` | `fix/compare-report` | tests |
+| Item 14: slippage uses freshly downloaded unadjusted closes; fills without a close are reported | `compare.py` | #26 | tests |
+| Item 15: partly filled orders count in slippage and the start date | `compare.py` | #26 | tests |
+| Item 16: equity is filed under the session before the run; non-trading-day runs are skipped | `compare.py` | #26 | tests |
+| Item 17: trend shadow has the kill switch, both replay resets, no-overlap and no-prior-month cases say why | `compare.py` | #26 | tests |
+| Item 18: head to head starts at the close before the first trade | `compare.py` | #26 | tests |
 | Item 1, CC missed 1: truncated stock history silently changed the picks | momentum aborts when a then-member has no price on a lookback or skip day; later joiners only alert; a day missing from both downloads is item 8 | #21 | tests, C |
 | Docs: `CLAUDE.md` said 76 tests pass | corrected | #22, #23 | C |
 | A1 dry run hid the orders | `planned_order` line per order, before anything is sent | #19 | tests |
@@ -157,7 +173,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 - **CC and CX corrections to `AUDIT.md`'s text**: A5's "no cap ever fires" and "helper compared with itself" are
   overstated, and a trend `main()` guard test existed; "costs applied in every research path" is wrong (item 31);
   risk-loop vs vectorbt gap measured 0.10-0.16%, not 0.13%; 14 CodeRabbit findings claimed but 13 listed (the missing
-  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27 and is 278 now.
+  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30 and 330 after #26.
 - **CX on A3, A13, A16, A19, A23, A24, VS on A3**: wording qualifications, folded into the items above.
 - **Priority advice** (CX, VS, CC "Must do" changes): promoting A6, A8, A19 and account checks is done (#19, #20);
   the rest is items 2-10 and the manual checks.
