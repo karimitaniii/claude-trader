@@ -10,10 +10,13 @@ Item numbers are kept when an item closes.
 
 ## How it was checked
 
-2026-12-01, on `6a63813` plus the live-wiring tests (item 20): 345 tests pass. Nineteen deliberate bugs were put into a
+2026-12-01, on `6a63813` plus the live-wiring tests (item 20): 347 tests pass. Nineteen deliberate bugs were put into a
 scratch copy, one at a time. All ten on the live runners and their risk limits were caught; nine survived (item 20).
+A changed kill-switch threshold, then a changed trend average, a trend order sized on an old price and a tighter
+hardware cap also survived at first (the last three found by review); tests now catch all four. One more change on the
+live path passes by design: automatic kill re-arm does nothing, because the runners never pass it the trend signal.
 Fake brokers and downloads only: no Alpaca call, `--submit`, reset or key access; research scripts and backtests not
-rerun. A twentieth, a changed kill-switch threshold, survived those tests and is now caught by a boundary test.
+rerun.
 
 2026-12-01, on `66d972f`: 330 tests pass. Eight deliberate bugs in the shadow start and start equity were put into a
 scratch copy: five caught, three survived (item 20). Items 39-43 come from the reviews of #26 and the current code.
@@ -148,7 +151,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 
 | Finding | Fix | Fixed by | Check |
 |---|---|---|---|
-| Item 20 (live part): tests now fail if the live runner drops the sell-off rule or a cap, reads the trend from the wrong day, ignores membership, changes its parameters, sizes from the raw targets, picks the weakest names, lets semi equipment out of the semis cap, writes real state in a trend `--offline` run, or moves either runner's 25% kill threshold | `tests/test_live.py`, `tests/test_trend_live.py`, `tests/test_signals.py`, `tests/test_universe.py`; no production code changed | branch `test/live-wiring` | tests, R |
+| Item 20 (live part): tests now fail if the live runner drops the sell-off rule or a cap, reads the trend from the wrong day, ignores membership, changes its parameters, sizes from the raw targets, picks the weakest names, lets semi equipment out of the semis cap, writes real state in a trend `--offline` run, moves either runner's 25% kill threshold, or if the trend runner uses another average than 200 days or sizes on an old or unfinished price | `tests/test_live.py`, `tests/test_trend_live.py`, `tests/test_signals.py`, `tests/test_universe.py`; no production code changed | branch `test/live-wiring` | tests, R |
 | Item 14: slippage uses freshly downloaded unadjusted closes; fills without a close are reported | `compare.py` | #26 | tests |
 | Item 15: partly filled orders count in slippage and the start date | `compare.py` | #26 | tests |
 | Item 16: equity is filed under the session before the run; non-trading-day runs are skipped | `compare.py` | #26 | tests |
@@ -179,7 +182,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 - **CC and CX corrections to `AUDIT.md`'s text**: A5's "no cap ever fires" and "helper compared with itself" are
   overstated, and a trend `main()` guard test existed; "costs applied in every research path" is wrong (item 31);
   risk-loop vs vectorbt gap measured 0.10-0.16%, not 0.13%; 14 CodeRabbit findings claimed but 13 listed (the missing
-  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26 and 345 with the live-wiring tests.
+  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26 and 347 with the live-wiring tests.
 - **CX on A3, A13, A16, A19, A23, A24, VS on A3**: wording qualifications, folded into the items above.
 - **Priority advice** (CX, VS, CC "Must do" changes): promoting A6, A8, A19 and account checks is done (#19, #20);
   the rest is items 2-10 and the manual checks.

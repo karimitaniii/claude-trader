@@ -364,6 +364,18 @@ def test_kill_switch_fires_at_25_percent_below_the_peak(monkeypatch, equity, kil
     assert json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"] is killed
 
 
+@pytest.mark.parametrize("last_close, shares", [(149.76, 654), (149.74, None)])
+def test_runner_buys_on_the_200_day_average_and_sizes_on_the_last_close(monkeypatch, last_close, shares):
+    # The two closes sit either side of the 200-day average (149.75): any other window flips one of them.
+    # Today's unfinished bar (1000) must not count, and 98% of 100k pays for 654 shares at 149.76.
+    prices = [100.0] * 200 + [200.0] * 99 + [last_close, 1000.0]
+    bench = pd.DataFrame({"QQQ": prices}, index=pd.bdate_range(end="2026-11-24", periods=len(prices)))
+    monkeypatch.setattr(trend_live, "load_prices", lambda tickers, refresh: bench)
+    b = PaperSimBroker()
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side, o.qty) for o in b.submitted] == ([("QQQ", "buy", shares)] if shares else [])
+
+
 class FrozenClock(datetime):
     @classmethod
     def now(cls, tz=None):

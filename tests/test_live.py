@@ -1,5 +1,6 @@
 import inspect
 import json
+import math
 from datetime import datetime
 
 import numpy as np
@@ -736,8 +737,10 @@ def test_kill_switch_fires_at_25_percent_below_the_peak(monkeypatch, equity, kil
     assert json.loads(live.STATE_FILE.read_text())["kill"]["killed"] is killed
 
 
-def ordered_weights(broker_, close, equity=100_000.0):
-    return {o.symbol: o.qty * close.at[LAST_BAR, o.symbol] / equity for o in broker_.submitted}
+def assert_each_ordered_at_weight(broker_, close, weight, equity=100_000.0):
+    """Every order buys exactly the whole shares `weight` of equity pays for at the last close."""
+    ordered = {o.symbol: (o.side, o.qty) for o in broker_.submitted}
+    assert ordered == {s: ("buy", math.floor(weight * equity / close.at[LAST_BAR, s])) for s in ordered}
 
 
 @pytest.mark.parametrize("group, top_n, per_name", [
@@ -751,20 +754,19 @@ def test_orders_respect_the_position_and_group_caps(monkeypatch, group, top_n, p
     monkeypatch.setattr(live, "symbol_groups", lambda syms: pd.Series(group, index=list(syms)))
     b = PaperSimBroker()
     live.run(b, submit=True, now=NOON)
-    weights = ordered_weights(b, close)
-    assert len(weights) == top_n
-    for weight in weights.values():
-        assert per_name - 0.01 < weight <= per_name + 1e-9  # below only by the whole-share rounding
+    assert len(b.submitted) == top_n
+    assert_each_ordered_at_weight(b, close, per_name)
 
 
-@pytest.mark.parametrize("dip_day, gross", [(SIGNAL_DAY, 0.50), (LAST_BAR, 0.90)])
-def test_sell_off_rule_uses_the_trend_on_the_signal_day(monkeypatch, dip_day, gross):
+@pytest.mark.parametrize("dip_day, per_name", [(SIGNAL_DAY, 0.50 / 6), (LAST_BAR, 0.15)])
+def test_sell_off_rule_uses_the_trend_on_the_signal_day(monkeypatch, dip_day, per_name):
     close = fake_market(monkeypatch)
     monkeypatch.setitem(live.PARAMS, "top_n", 6)  # six names at the 15% cap: 90% unless the sell-off rule cuts it
     live.load_prices(["QQQ"], refresh=True).loc[dip_day, "QQQ"] = 50.0  # below its average on this one day
     b = PaperSimBroker()
     live.run(b, submit=True, now=NOON)
-    assert sum(ordered_weights(b, close).values()) == pytest.approx(gross, abs=0.02)
+    assert len(b.submitted) == 6
+    assert_each_ordered_at_weight(b, close, per_name)
 
 
 @pytest.mark.parametrize("member", [True, False])
