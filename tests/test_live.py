@@ -1,5 +1,6 @@
 import inspect
 import json
+import math
 from datetime import datetime
 
 import numpy as np
@@ -717,3 +718,124 @@ def test_offline_needs_no_account_number(monkeypatch, tmp_path):
     monkeypatch.setattr("sys.argv", ["live.py", "--offline", "--reset-kill-switch"])
     live.main()
     assert (tmp_path / "state" / "offline_state.json").exists()
+
+
+# ---------- the orders follow the strategy and the risk layer ----------
+
+LAST_BAR, SIGNAL_DAY = pd.Timestamp("2026-11-23"), pd.Timestamp("2026-10-30")  # for a run at NOON
+
+
+def test_live_trades_the_documented_parameters():
+    assert live.PARAMS == {"top_n": 8, "lookback": 252, "skip": 21}  # DECISIONS.md: the untuned backtest defaults
+
+
+@pytest.mark.parametrize("equity, killed", [(75_000.0, True), (75_001.0, False)])
+def test_kill_switch_fires_at_25_percent_below_the_peak(monkeypatch, equity, killed):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))  # peak 100k, not yet killed
+    live.run(PaperSimBroker(equity=equity), submit=False, now=NOON)
+    assert json.loads(live.STATE_FILE.read_text())["kill"]["killed"] is killed
+
+
+def assert_each_ordered_at_weight(broker_, close, weight, equity=100_000.0):
+    """Every order buys exactly the whole shares `weight` of equity pays for at the last close."""
+    ordered = {o.symbol: (o.side, o.qty) for o in broker_.submitted}
+    assert ordered == {s: ("buy", math.floor(weight * equity / close.at[LAST_BAR, s])) for s in ordered}
+
+
+@pytest.mark.parametrize("group, top_n, per_name", [
+    ("software", 3, 0.15),       # 33% each, cut by the position cap
+    ("hardware", 3, 0.35 / 3),   # then 45% together, cut by the hardware cap
+    ("semis", 6, 0.50 / 6),      # 90% together, cut by the semis cap
+])
+def test_orders_respect_the_position_and_group_caps(monkeypatch, group, top_n, per_name):
+    close = fake_market(monkeypatch)
+    monkeypatch.setitem(live.PARAMS, "top_n", top_n)
+    monkeypatch.setattr(live, "symbol_groups", lambda syms: pd.Series(group, index=list(syms)))
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert len(b.submitted) == top_n
+    assert_each_ordered_at_weight(b, close, per_name)
+
+
+@pytest.mark.parametrize("dip_day, per_name", [(SIGNAL_DAY, 0.50 / 6), (LAST_BAR, 0.15)])
+def test_sell_off_rule_uses_the_trend_on_the_signal_day(monkeypatch, dip_day, per_name):
+    close = fake_market(monkeypatch)
+    monkeypatch.setitem(live.PARAMS, "top_n", 6)  # six names at the 15% cap: 90% unless the sell-off rule cuts it
+    live.load_prices(["QQQ"], refresh=True).loc[dip_day, "QQQ"] = 50.0  # below its average on this one day
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert len(b.submitted) == 6
+    assert_each_ordered_at_weight(b, close, per_name)
+
+
+@pytest.mark.parametrize("member", [True, False])
+def test_only_members_on_the_signal_day_are_bought(monkeypatch, member):
+    close = fake_market(monkeypatch)
+    close["A"] = 100 * np.exp(0.008 * np.arange(len(close)))  # by far the strongest momentum
+    live.load_universe("pit", refresh=True)[1].loc[SIGNAL_DAY, "A"] = member
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert len(b.submitted) == 3
+    assert ("A" in {o.symbol for o in b.submitted}) is member
+
+
+@pytest.mark.parametrize("days_before_signal, bought", [(21, True), (20, False)])
+def test_momentum_skips_exactly_the_last_21_days(monkeypatch, days_before_signal, bought):
+    close = fake_market(monkeypatch)
+    jump_day = close.index[close.index.get_loc(SIGNAL_DAY) - days_before_signal]
+    close["A"] = np.where(close.index < jump_day, 100.0, 1000.0)  # flat but for one jump: it counts only if not skipped
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert len(b.submitted) == 3
+    assert ("A" in {o.symbol for o in b.submitted}) is bought
+
+
+@pytest.mark.parametrize("signal_close, per_name", [(149.76, 0.15), (149.74, 0.50 / 6)])
+def test_sell_off_rule_uses_the_200_day_average(monkeypatch, signal_close, per_name):
+    close = fake_market(monkeypatch)
+    monkeypatch.setitem(live.PARAMS, "top_n", 6)
+    bench = live.load_prices(["QQQ"], refresh=True)
+    day = bench.index.get_loc(SIGNAL_DAY)
+    # The two closes sit either side of the 200-day average (149.75): any other window flips one of them.
+    bench["QQQ"] = 100.0
+    bench.iloc[day - 99:day, 0] = 200.0
+    bench.iloc[day, 0] = signal_close
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert len(b.submitted) == 6
+    assert_each_ordered_at_weight(b, close, per_name)
+
+
+def test_runner_loads_fresh_point_in_time_tech_data(monkeypatch):
+    fake_market(monkeypatch)
+    calls = []
+    for name in ("load_universe", "load_prices"):
+        fake = getattr(live, name)
+        monkeypatch.setattr(live, name,
+                            lambda what, refresh, fake=fake: calls.append((what, refresh)) or fake(what, refresh))
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    assert calls == [("pit", True), (["QQQ"], True)]
+
+
+class FrozenClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOON
+
+
+def test_offline_run_leaves_the_real_state_and_logs_alone(monkeypatch, tmp_path):
+    fake_market(monkeypatch)
+    monkeypatch.setattr(live, "datetime", FrozenClock)  # main() passes no time to run()
+    real_state, real_logs = tmp_path / "state" / "live_state.json", tmp_path / "logs"
+    real_state.parent.mkdir()
+    real_state.write_text(json.dumps(KILLED))
+    monkeypatch.setattr(live, "ROOT", tmp_path)
+    monkeypatch.setattr(live, "STATE_FILE", real_state)
+    monkeypatch.setattr(live, "LOG_DIR", real_logs)
+    monkeypatch.setattr("sys.argv", ["live.py", "--offline"])
+    live.main()
+    assert real_state.read_text() == json.dumps(KILLED)
+    assert not list(real_logs.glob("*.jsonl"))  # offline logs go in a folder below, never beside the real ones
+    assert (tmp_path / "state" / "offline_state.json").exists()
+    assert list((real_logs / "offline").glob("*.jsonl"))

@@ -354,3 +354,56 @@ def test_reset_kill_switch_checks_the_account(monkeypatch, actual, allowed):
         assert trend_live.STATE_FILE.read_text() == KILLED_STATE
     assert events()
     assert not (trend_live.LOG_DIR.parent / "momentum_logs").exists()  # trend alerts go to the trend log
+
+
+@pytest.mark.parametrize("equity, killed", [(75_000.0, True), (75_001.0, False)])
+def test_kill_switch_fires_at_25_percent_below_the_peak(monkeypatch, equity, killed):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))  # peak 100k, not yet killed
+    trend_live.run(PaperSimBroker(equity=equity), submit=False, now=WHEN)
+    assert json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"] is killed
+
+
+def test_runner_loads_fresh_benchmark_data(monkeypatch):
+    fake_bench(monkeypatch)
+    fake, calls = trend_live.load_prices, []
+    monkeypatch.setattr(trend_live, "load_prices",
+                        lambda tickers, refresh: calls.append((tickers, refresh)) or fake(tickers, refresh))
+    trend_live.run(PaperSimBroker(), submit=False, now=WHEN)
+    assert calls == [(["QQQ"], True)]
+
+
+@pytest.mark.parametrize("last_close, shares", [(149.76, 654), (149.74, None), (160.0, 612)])
+def test_runner_buys_on_the_200_day_average_and_sizes_on_the_last_close(monkeypatch, last_close, shares):
+    # The first two closes sit either side of the 200-day average (149.75): any other window flips one of them.
+    # Today's unfinished bar (1000) must not count, and 98% of 100k pays for 654 shares at 149.76 and 612 at 160
+    # (sizing on the average instead would buy 654 at both).
+    prices = [100.0] * 200 + [200.0] * 99 + [last_close, 1000.0]
+    bench = pd.DataFrame({"QQQ": prices}, index=pd.bdate_range(end="2026-11-24", periods=len(prices)))
+    monkeypatch.setattr(trend_live, "load_prices", lambda tickers, refresh: bench)
+    b = PaperSimBroker()
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side, o.qty) for o in b.submitted] == ([("QQQ", "buy", shares)] if shares else [])
+
+
+class FrozenClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return WHEN
+
+
+def test_offline_run_leaves_the_real_state_and_logs_alone(monkeypatch, tmp_path):
+    fake_bench(monkeypatch)
+    monkeypatch.setattr(trend_live, "datetime", FrozenClock)  # main() passes no time to run()
+    real_state, real_logs = tmp_path / "state" / "trend_state.json", tmp_path / "logs" / "trend"
+    real_state.parent.mkdir()
+    real_state.write_text(json.dumps(KILLED))
+    monkeypatch.setattr(trend_live, "ROOT", tmp_path)
+    monkeypatch.setattr(trend_live, "STATE_FILE", real_state)
+    monkeypatch.setattr(trend_live, "LOG_DIR", real_logs)
+    monkeypatch.setattr("sys.argv", ["trend_live.py", "--offline"])
+    trend_live.main()
+    assert real_state.read_text() == json.dumps(KILLED)
+    assert not real_logs.exists()
+    assert (tmp_path / "state" / "offline_trend_state.json").exists()
+    assert list((tmp_path / "logs" / "offline_trend").glob("*.jsonl"))
