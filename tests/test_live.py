@@ -1140,6 +1140,17 @@ def test_without_the_lock_a_later_run_that_day_sends_nothing(monkeypatch):
     assert json.loads(live.STATE_FILE.read_text()) == checked
 
 
+def test_without_the_lock_the_submit_run_after_a_dry_run_still_liquidates(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
+    live.run(b, submit=False, now=NOON)  # fires the kill switch and does today's kill check
+    assert b.submitted == []
+    live.run(b, submit=True, now=NOON)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("A", "sell")]
+
+
 def test_a_failing_lock_call_counts_as_unlocked(monkeypatch):
     fake_market(monkeypatch)
 

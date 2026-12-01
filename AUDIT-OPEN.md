@@ -12,6 +12,7 @@ Item numbers are kept when an item closes. Items 44-47 come from the 2026-12-01 
 
 2026-12-01, with #28 merged into the submit-safety changes and after the review of #29 (item 46 and five untested lock
 behaviours): 403 tests pass, and 409 with #30 merged in and two tests added by a re-review of the date check.
+With order resends removed and two more lock tests from the comments on #29: 411 tests pass.
 
 2026-12-01, on `6a63813` plus the submit-safety changes (items 4-7): 365 tests pass. The new tests for the fixed
 behaviour failed before the change. Fake brokers, and the installed Alpaca SDK with every HTTP request faked: no Alpaca
@@ -86,7 +87,7 @@ for those too.
 | 22 | The high-water mark only sees days the runner ran; no alert after a gap (A25). `RUNBOOK.md:233` now says to run daily | `live.py:271-275`, `trend_live.py:107-110` | C | Medium | No |
 | 23 | State is not tied to an account (A28, A12). The account guard stops swapped keys; swapping keys and numbers together, or replacing an account without deleting state, still applies the old peak and kill flag. Documented in `RUNBOOK.md:28-30` | `live.py:101-104`, `trend_live.py:65-68` | C | Low | No |
 | 24 | A stray position makes the trend runner return before the kill check (A6, remaining part). `CX`: blindly liquidating a possibly wrong account is not the fix; it does alert | `trend_live.py:101-104` | R | Low | No |
-| 25 | Aborted runs exit with status 0 (A17). Only the wrong-account refusal exits 1 | `live.py:268, 296, 301, 316, 320, 325, 330, 335, 337, 341, 349`, `trend_live.py:104, 129, 133, 147` | R | Low | No |
+| 25 | Aborted runs exit with status 0 (A17). Status 1 comes only from uncaught errors, the wrong-account refusal and the lock refusals (item 44) | `live.py:268, 296, 301, 316, 320, 325, 330, 335, 337, 341, 349`, `trend_live.py:104, 129, 133, 147` | R | Low | No |
 | 26 | Liquidation skips shorts and rounds a fractional holding up (A18) | `live.py:86, 92-96` | R | Low | No |
 | 27 | Equity 0 on the first run fires the kill switch (A20). Unfunded account only | `risk.py:121-122` | R | Low | No |
 | 28 | Any `side` other than `buy` becomes a sell; a mistyped risk group caps nothing (A27). Current callers are correct | `broker.py:69`, `risk.py:84-89` | R (group), C (side) | Low | No |
@@ -167,7 +168,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 | Item 6: buys were sent after a failed sell | the other sells are still attempted, no buy is sent. "Failed" means refused or no reply at submit time, not a later rejection | branch `fix/submit-safety` | tests |
 | Item 44 (found reviewing this branch): a run that overlapped another saved its older state over the other's records, so a batch could go out twice | one run or reset per state file at a time (a file lock); the second exits with an alert. If the lock file cannot be used, only a kill-switch liquidation runs; nothing else is sent or saved, and a reset is refused | branch `fix/submit-safety` | R before, tests after |
 | Item 46 (found reviewing #29): a run that resumed on a later day (a sleeping machine) sent orders recorded under the old day, so a later run that day could send again | no rebalance or trend order goes out once the New York date has changed since the run started; liquidations still go | #29 | tests |
-| Item 7: no request timeout, order POSTs resent on 504 | 20 s limit on connecting and on each wait for data, for every request (not a limit on the whole request); order POSTs are resent only on 429. A lost reply still reports an order as failed although Alpaca may hold it (no reconciliation; the runbook says to check) | branch `fix/submit-safety` | tests against the installed SDK; unverified against Alpaca |
+| Item 7: no request timeout, order POSTs resent on 504 | 20 s limit on connecting and on each wait for data, for every request (not a limit on the whole request); order POSTs are never resent (the review of #29 found that a resend after a 429 skipped the date and cutoff checks). A lost reply still reports an order as failed although Alpaca may hold it (no reconciliation; the runbook says to check) | branch `fix/submit-safety` | tests against the installed SDK; unverified against Alpaca |
 | Item 14: slippage uses freshly downloaded unadjusted closes; fills without a close are reported | `compare.py` | #26 | tests |
 | Item 15: partly filled orders count in slippage and the start date | `compare.py` | #26 | tests |
 | Item 16: equity is filed under the session before the run; non-trading-day runs are skipped | `compare.py` | #26 | tests |

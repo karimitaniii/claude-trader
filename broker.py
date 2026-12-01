@@ -14,7 +14,6 @@ from typing import Protocol
 
 PAPER_URL_FRAGMENT = "paper-api.alpaca.markets"
 REQUEST_TIMEOUT_SECONDS = 20  # without one a hung call blocks the run, past the closing cutoff
-RATE_LIMITED = 429
 
 
 @dataclass(frozen=True)
@@ -56,8 +55,9 @@ class AlpacaPaperBroker:
             # shortcut: alpaca-py takes neither setting as an argument, so both are set on private attributes;
             # tests/test_broker.py checks them against the installed SDK, run it before upgrading.
             client._session.request = partial(client._session.request, timeout=REQUEST_TIMEOUT_SECONDS)
-        # The SDK also resends on 504 (gateway timeout), when the order may already be accepted.
-        self._order_client._retry_codes = [RATE_LIMITED]
+        # Never resend an order: after a 504 it may already be accepted, and a resend after a 429 skips the
+        # runner's date and cutoff checks.
+        self._order_client._retry_codes = []
 
     def account_number(self) -> str:
         return str(self._client.get_account().account_number)

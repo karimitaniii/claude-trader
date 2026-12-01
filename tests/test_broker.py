@@ -114,13 +114,13 @@ def sdk_adapter(monkeypatch, status):
 ORDER = OrderRequest("NVDA", 7, "buy", "tm-x")
 
 
-@pytest.mark.parametrize("status, attempts", [(504, 1),    # it may have been accepted: never send it twice
-                                              (429, 4)])   # rate limited, so not accepted: the SDK may try again
-def test_order_posts_are_retried_only_when_rate_limited(monkeypatch, status, attempts):
+@pytest.mark.parametrize("status", [504,   # it may have been accepted: never send it twice
+                                    429])  # a resend would skip the runner's date and cutoff checks
+def test_an_order_post_is_never_resent(monkeypatch, status):
     broker, calls = sdk_adapter(monkeypatch, status)
     with pytest.raises(APIError):
         broker.submit_market_on_close(ORDER)
-    assert [method for method, _ in calls] == ["POST"] * attempts
+    assert [method for method, _ in calls] == ["POST"]
 
 
 def test_reads_are_still_retried_after_a_gateway_timeout(monkeypatch):

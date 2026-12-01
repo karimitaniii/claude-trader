@@ -572,6 +572,17 @@ def test_without_the_lock_a_later_run_that_day_sends_nothing(monkeypatch):
     assert json.loads(trend_live.STATE_FILE.read_text()) == checked
 
 
+def test_without_the_lock_the_submit_run_after_a_dry_run_still_liquidates(monkeypatch):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    trend_live.run(b, submit=False, now=WHEN)  # fires the kill switch and does today's kill check
+    assert b.submitted == []
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+
+
 def test_without_the_lock_the_kill_is_on_disk_before_the_sale(monkeypatch):
     fake_bench(monkeypatch)
     trend_live.STATE_FILE.write_text(json.dumps(KILLED))

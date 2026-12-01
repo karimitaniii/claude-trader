@@ -218,9 +218,9 @@ kinds are also printed to the terminal (stderr).
   record. Fix the disk, check the dashboard, and do not `--submit` again that day if any order was sent. A fill or
   unfilled-order event that could not be written is logged by a later run, within the 7-day lookback.
 - **`order failed: <client_order_id>`**: an order was rejected at submit time, or no usable reply came back (a request
-  gives up when connecting, or any wait for data, takes 20 seconds, and an order is not resent after a gateway
-  timeout), so Alpaca may have accepted it. The run keeps going for the other orders, except that no buy is sent after
-  a failed sell. Read the `error` line next to it, then see "Failed or unfilled orders".
+  gives up when connecting, or any wait for data, takes 20 seconds; an order is never resent, not after a gateway
+  timeout or a rate limit), so Alpaca may have accepted it. The run keeps going for the other orders, except that no
+  buy is sent after a failed sell. Read the `error` line next to it, then see "Failed or unfilled orders".
 - **`order <id> ended <status>`**: an order was not filled (for example `rejected`). See "Failed or unfilled orders".
 - **`run failed`** (with an `error` before it): the run stopped with an exception. The terminal shows the traceback
   (the `error` line holds only the message). If today's log has any `order_submitted` line, or an `error` line with
