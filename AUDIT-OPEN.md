@@ -6,11 +6,12 @@ against `9e82388`). Those files were removed after this list replaced them; read
 First checked 2026-11-27 against `617ad82`; rechecked 2026-11-30 against `5363fba`. Line numbers are `5363fba`'s,
 except `data.py` and `risk.py` from #26, which moved lines in both. Items 39-43 were added 2026-12-01 against
 `66d972f` (#26) and name functions instead of lines.
-Item numbers are kept when an item closes. Items 44 and 45 come from the 2026-12-01 reviews of the items 4-7 fixes.
+Item numbers are kept when an item closes. Items 44-47 come from the 2026-12-01 reviews of the items 4-7 fixes.
 
 ## How it was checked
 
-2026-12-01, with #28 merged into the submit-safety changes: 390 tests pass.
+2026-12-01, with #28 merged into the submit-safety changes and after the review of #29 (item 46 and five untested lock
+behaviours): 403 tests pass.
 
 2026-12-01, on `6a63813` plus the submit-safety changes (items 4-7): 365 tests pass. The new tests for the fixed
 behaviour failed before the change. Fake brokers, and the installed Alpaca SDK with every HTTP request faked: no Alpaca
@@ -93,6 +94,7 @@ for those too.
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
 | 45 | If the final state save fails after orders went out, the run logs no alert and no `run_end`, the save error replaces any earlier one, and the month record is lost; the day record is already saved, so the risk is a new plan on a later day (found reviewing items 4-7) | the `finally` blocks in `live.py` and `trend_live.py` | C | Low | No |
+| 47 | Without the lock, a killed account's run still saves the whole state, so it could overwrite another run's reset or records. It needs one process able to lock while another cannot, at the same time, on a killed account (CodeRabbit on #29). Kept on purpose: the kill must be remembered | `live.py` `may_save` | C | Low | No |
 
 Liquidation retries reuse the same `-kill` order ID within a day (CX), so a same-day retry may be refused. The runbook
 says not to re-submit that day ("Failed or unfilled orders"). The code deliberately does not block it (decided
@@ -164,6 +166,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 | Item 5: a killed run recorded nothing about accepted orders | the day is saved before the first order is sent; if it cannot be saved, nothing is sent | branch `fix/submit-safety` | tests |
 | Item 6: buys were sent after a failed sell | the other sells are still attempted, no buy is sent. "Failed" means refused or no reply at submit time, not a later rejection | branch `fix/submit-safety` | tests |
 | Item 44 (found reviewing this branch): a run that overlapped another saved its older state over the other's records, so a batch could go out twice | one run or reset per state file at a time (a file lock); the second exits with an alert. If the lock file cannot be used, only a kill-switch liquidation runs; nothing else is sent or saved, and a reset is refused | branch `fix/submit-safety` | R before, tests after |
+| Item 46 (found reviewing #29): a run that resumed on a later day (a sleeping machine) sent orders recorded under the old day, so a later run that day could send again | no rebalance or trend order goes out once the New York date has changed since the run started; liquidations still go | #29 | tests |
 | Item 7: no request timeout, order POSTs resent on 504 | 20 s limit on connecting and on each wait for data, for every request (not a limit on the whole request); order POSTs are resent only on 429. A lost reply still reports an order as failed although Alpaca may hold it (no reconciliation; the runbook says to check) | branch `fix/submit-safety` | tests against the installed SDK; unverified against Alpaca |
 | Item 14: slippage uses freshly downloaded unadjusted closes; fills without a close are reported | `compare.py` | #26 | tests |
 | Item 15: partly filled orders count in slippage and the start date | `compare.py` | #26 | tests |
@@ -195,7 +198,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 - **CC and CX corrections to `AUDIT.md`'s text**: A5's "no cap ever fires" and "helper compared with itself" are
   overstated, and a trend `main()` guard test existed; "costs applied in every research path" is wrong (item 31);
   risk-loop vs vectorbt gap measured 0.10-0.16%, not 0.13%; 14 CodeRabbit findings claimed but 13 listed (the missing
-  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26, 355 after #28 and 390 with the submit-safety changes as well.
+  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26, 355 after #28 and 403 with the submit-safety changes as well.
 - **CX on A3, A13, A16, A19, A23, A24, VS on A3**: wording qualifications, folded into the items above.
 - **Priority advice** (CX, VS, CC "Must do" changes): promoting A6, A8, A19 and account checks is done (#19, #20);
   the rest is items 2-10 and the manual checks.

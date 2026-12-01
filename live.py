@@ -20,9 +20,10 @@ Each run:
      stock and QQQ trading days differ from the momentum lookback day on or either repeats a date, or if a member
      lacks a price on a momentum day when it was already a member; alerts (without aborting) if it joined later.
 
-With --submit, only one rebalance batch is attempted per day, accepted or not, and a failed sell stops the buys.
-Kill-switch liquidations are not limited this way. A run exits while another run of the same strategy is going,
-and if the lock file cannot be used it only liquidates a killed account.
+With --submit, only one rebalance batch is attempted per day, accepted or not, a failed sell stops the buys, and no
+order goes out once the New York date has changed since the run started. Kill-switch liquidations are not limited
+this way. A run exits while another run of the same strategy is going, and if the lock file cannot be used it only
+liquidates a killed account.
 
 Everything goes to logs/YYYY-MM-DD.jsonl; alerts are also printed to stderr.
 """
@@ -278,11 +279,13 @@ def history_is_incomplete(index: pd.DatetimeIndex, eligible: pd.DataFrame, signa
 
 
 def submit_all(
-    broker: Broker, orders: list[OrderRequest], submit: bool, before_first_send: Callable[[], None] | None = None
+    broker: Broker, orders: list[OrderRequest], submit: bool, before_first_send: Callable[[], None] | None = None,
+    date_changed: Callable[[], bool] | None = None,
 ) -> bool:
     """Plan lines, then with `submit` the orders in the given order (sells first). True if there was nothing to
     send or every order was accepted. A failed sell stops the buys. `before_first_send` runs once, just before the
-    first order goes out."""
+    first order goes out. `date_changed` is asked before each order, and True stops the batch: a rebalance must not go
+    out on another day than the one it is planned and recorded under. Liquidations pass neither."""
     if not orders:
         log_event("no_orders")
         return True
@@ -301,6 +304,8 @@ def submit_all(
         except Exception as e:  # cannot tell the time to close: send nothing more
             log_event("error", where="cutoff_check", error=repr(e))
             ok, why = False, f"cutoff check failed: {e!r}"
+        if ok and date_changed and date_changed():  # asked last: a machine that slept wakes into an open market
+            ok, why = False, "the New York date changed since the run started"
         if not ok:
             log_event("alert", message=f"not submitting: {why}; {i} of {len(orders)} orders were attempted")
             return False
@@ -317,15 +322,19 @@ def submit_all(
 
 
 def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
-    now = now or datetime.now(ET)
-    today = pd.Timestamp(now.date())
+    today = pd.Timestamp((now or datetime.now(ET)).date())
     tag = today.strftime("%Y%m%d")
+
+    def date_changed() -> bool:
+        return (now or datetime.now(ET)).date() != today.date()
+
     require_account(broker, ACCOUNT_ENV, TREND_ACCOUNT_ENV)
     with only_run(STATE_FILE) as locked:
-        _run_once(broker, submit, today, tag, locked)
+        _run_once(broker, submit, today, tag, locked, date_changed)
 
 
-def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool) -> None:
+def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool,
+              date_changed: Callable[[], bool]) -> None:
     state = load_state()
     log_event("run_start", mode="submit" if submit else "dry_run", broker=type(broker).__name__, params=PARAMS,
               limits=asdict(LIMITS))
@@ -426,7 +435,8 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
         if submit:  # fail before trading: unrecorded orders would be planned again
             save_state(state)
             log_event("pre_submit", required=True, n_orders=len(orders))
-        if submit_all(broker, orders, submit, lambda: record_attempt(state, today, save_state)) and submit:
+        all_ok = submit_all(broker, orders, submit, lambda: record_attempt(state, today, save_state), date_changed)
+        if all_ok and submit:
             state["last_rebalance_month"] = month
     except Exception as e:
         log_event("error", where="run", error=repr(e))

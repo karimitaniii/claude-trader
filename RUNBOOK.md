@@ -132,7 +132,7 @@ kinds are also printed to the terminal (stderr).
 | `manual_reset` | the kill switch was re-armed by a person | record why in the notes |
 | `error` | an exception, with `where` naming the step | see "Errors" |
 | `alert` | a human needs to look: kill switch, stale data, failed or unfilled order, cutoff missed | see below |
-| `run_end` | run finished (logged even after an error; a wrong-account refusal logs only its `alert`) | none |
+| `run_end` | run finished (logged even after an error; a wrong-account or "another run" refusal logs only its `alert`) | none |
 
 ## Alerts and errors
 
@@ -185,10 +185,12 @@ kinds are also printed to the terminal (stderr).
   and investigate; do not work around the check.
 - **`no valid signal on <date>`**: the month-end signal could not be computed. No orders are placed. Investigate
   before the next rebalance.
-- **`not submitting: ...; N of M orders were attempted`**: the cutoff passed, the market is closed, or the cutoff
-  check itself failed. It runs before each order, so the first N may already be in the account. See "Failed or
-  unfilled orders". **If N is 0 and no earlier run today sent an order**, nothing is in the account and the day is not
-  used up: fix the cause and run `--submit` again before the cutoff.
+- **`not submitting: ...; N of M orders were attempted`**: the cutoff passed, the market is closed, the cutoff check
+  itself failed, or the New York date changed since the run started (the computer slept, for example; this stops
+  rebalance and trend orders, not liquidations). Both are checked before each order, so the first N may already be in
+  the account. See "Failed or unfilled orders". **If N is 0 and no earlier run today sent an order**, nothing is in the
+  account and the day is not used up: fix the cause and run `--submit` again before the cutoff. After a changed date,
+  do a new dry run and review it first.
 - **`not submitting: a rebalance order was already attempted today`** (momentum): an earlier `--submit` today got as
   far as sending an order and did not complete the rebalance (an order failed, the batch was cut off, or the run was
   stopped). Nothing is sent. See "Failed or unfilled orders".
@@ -217,8 +219,8 @@ kinds are also printed to the terminal (stderr).
   unfilled-order event that could not be written is logged by a later run, within the 7-day lookback.
 - **`order failed: <client_order_id>`**: an order was rejected at submit time, or no usable reply came back (a request
   gives up when connecting, or any wait for data, takes 20 seconds, and an order is not resent after a gateway
-  timeout), so Alpaca may have accepted it. The run keeps going for the other orders, except that no buy is sent after a failed sell. Read the
-  `error` line next to it, then see "Failed or unfilled orders".
+  timeout), so Alpaca may have accepted it. The run keeps going for the other orders, except that no buy is sent after
+  a failed sell. Read the `error` line next to it, then see "Failed or unfilled orders".
 - **`order <id> ended <status>`**: an order was not filled (for example `rejected`). See "Failed or unfilled orders".
 - **`run failed`** (with an `error` before it): the run stopped with an exception. The terminal shows the traceback
   (the `error` line holds only the message). If today's log has any `order_submitted` line, or an `error` line with
@@ -255,8 +257,8 @@ alert or error. A run stopped by hand or by a power cut may log no alert: a `pre
 
 - The kill switch fires when previous-close equity is **25%** below the highest value any run has seen
   (`risk.py`, `kill_drawdown`), so run daily. It is checked before any price or order-history request.
-- While killed, every run, dry or not, alerts `KILL SWITCH active: ...` (unless a wrong-account guard stops it
-  first). Only `--submit` before the cutoff sells (`-kill` orders). Once the account is flat, a run whose data
+- While killed, every run, dry or not, alerts `KILL SWITCH active: ...` (unless a wrong-account guard, or another
+  run of that strategy still going, stops it first). Only `--submit` before the cutoff sells (`-kill` orders). Once the account is flat, a run whose data
   downloads succeed also logs `killed`.
 - It stays killed until a person reviews and re-arms it. **Do not re-arm without reviewing why it fired.** Review
   the logs, decide, then run the reset for that strategy:

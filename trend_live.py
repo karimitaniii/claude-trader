@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -88,15 +89,19 @@ def kill_switch_to_state(ks: KillSwitch) -> dict:
 
 def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
     live.LOG_DIR = LOG_DIR  # live.log_event writes here, so trend logs never mix with momentum logs
-    now = now or datetime.now(live.ET)
-    today = pd.Timestamp(now.date())
+    today = pd.Timestamp((now or datetime.now(live.ET)).date())
     tag = today.strftime("%Y%m%d")
+
+    def date_changed() -> bool:
+        return (now or datetime.now(live.ET)).date() != today.date()
+
     live.require_account(broker, live.TREND_ACCOUNT_ENV, live.ACCOUNT_ENV)
     with live.only_run(STATE_FILE) as locked:
-        _run_once(broker, submit, today, tag, locked)
+        _run_once(broker, submit, today, tag, locked, date_changed)
 
 
-def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool) -> None:
+def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool,
+              date_changed: Callable[[], bool]) -> None:
     state = load_state()
     log_event = live.log_event
     log_event("run_start", strategy="qqq_trend", mode="submit" if submit else "dry_run",
@@ -163,7 +168,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
         if submit and orders:  # fail before trading: unrecorded orders would be planned again
             save_state(state)
             log_event("pre_submit", required=True, n_orders=len(orders))
-        live.submit_all(broker, orders, submit, lambda: live.record_attempt(state, today, save_state))
+        live.submit_all(broker, orders, submit, lambda: live.record_attempt(state, today, save_state), date_changed)
     except Exception as e:
         log_event("error", where="run", error=repr(e))
         log_event("alert", message=f"run failed: {e!r}")

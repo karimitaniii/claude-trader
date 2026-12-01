@@ -1,3 +1,4 @@
+import errno
 import inspect
 import json
 import math
@@ -1053,3 +1054,129 @@ def test_a_failed_sell_sends_the_other_sells_but_no_buys(monkeypatch):
     assert [o.side for o in b.submitted] == ["sell"] * (planned.count("sell") - 1)
     assert any("a sell failed" in m and f"{planned.count('buy')} buy" in m for m in alerts())
     assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None
+
+
+# ---------- a run that resumes on another day ----------
+
+def moving_clock(monkeypatch):
+    """live.py's clock, standing at NOON until a test sets `.moment`."""
+    class Clock(datetime):
+        moment = NOON
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.moment
+
+    monkeypatch.setattr(live, "datetime", Clock)
+    return Clock
+
+
+@pytest.mark.parametrize("sent", [0, 1])  # the date changes before the first order, or after it
+def test_no_rebalance_order_goes_once_the_new_york_date_changes(monkeypatch, sent):
+    fake_market(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    b = PaperSimBroker()
+
+    def market_open_on_waking():  # the machine slept and the run resumes the next day, in market hours
+        if len(b.submitted) == sent:
+            clock.moment = NEXT_DAY
+        return True, ""
+
+    b.can_submit_moc = market_open_on_waking
+    live.run(b, submit=True)
+    assert len(b.submitted) == sent
+    assert any("date changed" in m and f"{sent} of 3" in m for m in alerts())
+    state = json.loads(live.STATE_FILE.read_text())
+    assert state["last_rebalance_month"] is None
+    assert state["last_submit_day"] == ("2026-11-24" if sent else None)
+
+
+def test_a_later_time_the_same_day_does_not_stop_the_batch(monkeypatch):
+    fake_market(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    b = PaperSimBroker()
+    b.can_submit_moc = lambda: (setattr(clock, "moment", NOON.replace(hour=15)) or True, "")
+    live.run(b, submit=True)
+    assert len(b.submitted) == 3
+
+
+def test_a_liquidation_still_goes_after_the_date_changes(monkeypatch):
+    fake_market(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    b = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
+    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")
+    live.run(b, submit=True)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("A", "sell")]
+
+
+# ---------- what the lock must keep out ----------
+
+def test_a_busy_lock_blocks_even_a_liquidation(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    b = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
+    with live.only_run(live.STATE_FILE), pytest.raises(SystemExit) as stopped:
+        live.run(b, submit=True, now=NOON)
+    assert stopped.value.code == 1 and b.submitted == []
+    assert json.loads(live.STATE_FILE.read_text()) == KILLED
+
+
+def test_without_the_lock_a_later_run_that_day_sends_nothing(monkeypatch):
+    fake_market(monkeypatch)
+    checked = {**KILLED, "last_kill_check": "2026-11-24"}  # an earlier run today already did the kill check
+    live.STATE_FILE.write_text(json.dumps(checked))
+    live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker()
+    with pytest.raises(SystemExit):
+        live.run(b, submit=True, now=NOON)
+    assert b.submitted == []
+    assert json.loads(live.STATE_FILE.read_text()) == checked
+
+
+def test_a_failing_lock_call_counts_as_unlocked(monkeypatch):
+    fake_market(monkeypatch)
+
+    def no_locks(*args):
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(live.fcntl, "flock", no_locks)
+    healthy = PaperSimBroker()
+    with pytest.raises(SystemExit):
+        live.run(healthy, submit=True, now=NOON)
+    assert healthy.submitted == []
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    killed = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
+    live.run(killed, submit=True, now=NOON)
+    assert [(o.symbol, o.side) for o in killed.submitted] == [("A", "sell")]
+
+
+def test_without_the_lock_the_kill_is_on_disk_before_the_sale(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
+    seen, send = [], b.submit_market_on_close
+    b.submit_market_on_close = (
+        lambda o: seen.append(json.loads(live.STATE_FILE.read_text())["kill"]["killed"]) or send(o))
+    live.run(b, submit=True, now=NOON)
+    assert seen == [True]
+
+
+def test_reset_holds_the_lock_while_it_saves(monkeypatch):
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    save, was_locked = live.save_state, []
+
+    def save_while_another_tries_to_run(state):
+        try:
+            with live.only_run(live.STATE_FILE):
+                was_locked.append(False)
+        except SystemExit:
+            was_locked.append(True)
+        save(state)
+
+    monkeypatch.setattr(live, "save_state", save_while_another_tries_to_run)
+    monkeypatch.setattr(live, "AlpacaPaperBroker", lambda: PaperSimBroker(equity=70_000.0))
+    monkeypatch.setattr("sys.argv", ["live.py", "--reset-kill-switch"])
+    live.main()
+    assert was_locked == [True]
