@@ -3,9 +3,11 @@ decided or held BEFORE that point moves. Unlike a unit test of one shift, these 
 chain, e.g. a signal traded at the same close that produced it."""
 import numpy as np
 import pandas as pd
+import pytest
 
+from analysis.buy_below import dip_targets, mix_returns
 from analysis.qqq_trend import positions
-from risk import RiskLimits, run_with_risk, trend_ok
+from risk import NO_LIMITS, RiskLimits, run_with_risk, trend_ok
 
 
 def rising_bench(n=400, seed=0) -> pd.Series:
@@ -67,3 +69,29 @@ def test_orders_around_a_manual_reset_ignore_prices_from_the_order_day_onward():
     shocked_close.iloc[55:] *= 0.3
     shocked = run_with_risk(shocked_close, *args, resets=resets).orders
     pd.testing.assert_frame_equal(base.iloc[:56], shocked.iloc[:56])
+
+
+def test_buy_below_orders_and_returns_ignore_prices_from_the_decision_day_onward():
+    bench = rising_bench()
+    window = 50
+    targets = pd.DataFrame(np.nan, index=bench.index, columns=["A"])
+    order_days = [120, 200, 301]
+    targets.iloc[order_days] = 1.0
+    args = (pd.Series({"A": "x"}),)
+    base = dip_targets(targets, *args, bench, NO_LIMITS, window)
+    rf = pd.Series(0.0, index=bench.index)
+    # cost=0: day t's return also pays for the order filled at close t, which may legitimately depend on close t-1
+    base_r = mix_returns(bench, rf, ~trend_ok(bench, window), cost=0.0)
+    for t in order_days:
+        shocked = bench.copy()
+        shocked.iloc[t:] *= 0.3                           # crash from the order day's own close
+        out = dip_targets(targets, *args, shocked, NO_LIMITS, window)
+        pd.testing.assert_frame_equal(base.iloc[: t + 1], out.iloc[: t + 1])
+        assert not trend_ok(shocked, window).iloc[t]      # negative control: using close t WOULD change the order
+        assert trend_ok(bench, window).iloc[t]
+        # QQQ rows: scaling closes from t-1 keeps day t's return, so only a leaked position could change it
+        crashed = bench.copy()
+        crashed.iloc[t - 1:] *= 0.3
+        crashed_r = mix_returns(crashed, rf, ~trend_ok(crashed, window), cost=0.0)
+        assert crashed_r.iloc[t] == pytest.approx(base_r.iloc[t])
+        assert trend_ok(bench, window).iloc[t - 1] and not trend_ok(crashed, window).iloc[t - 1]  # negative control
