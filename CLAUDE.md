@@ -38,7 +38,7 @@ Current files:
                  (`python walkforward.py pit|static`)
 - `report.py`    visual report: $100k growth vs QQQ, drawdowns, annual returns, start-date sensitivity,
                  holdings by group, today's picks -> `report/*.png` (`python report.py`)
-- `analysis/`    reproducible research scripts (`python -m analysis.edge_test|vol_scaling|earnings|universe_compare|qqq_trend|distribution|cost_stress`);
+- `analysis/`    reproducible research scripts (`python -m analysis.edge_test|vol_scaling|earnings|universe_compare|qqq_trend|distribution|cost_stress|buy_below`);
                  research only, nothing in live trading imports them
 - `tests/`       pytest: no look-ahead, weights, excess Sharpe, fold/selection/stitching logic
 
@@ -133,7 +133,7 @@ reasoning in `DECISIONS.md`):
 - Walk-forward (48 combos, OOS 2017+) shows excess Sharpe 0.87 vs QQQ 0.77 and default 0.63, with MaxDD -50% vs
   -35%; on the static universe it adds nothing (0.82 vs default 0.82). Grid widened after seeing results and no
   significance test: not adopted.
-- About 80 variants tried and none reached t > 3 (ledger in `DECISIONS.md`): be skeptical of any new in-sample win.
+- About 85 variants tried and none reached t > 3 (ledger in `DECISIONS.md`): be skeptical of any new in-sample win.
 - Recent: momentum's equity peaked at $3.25M on 2026-06-22 and was 55% below that on 2026-11-25. QQQ is below
   its 200d average (the trend strategy is in cash). The large 11-20..11-24 moves (e.g. NVDA +31.5% on 11-23) match
   Alpaca's daily bars within 0.6 pts.

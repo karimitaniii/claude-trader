@@ -123,6 +123,35 @@ original -3 pt figure, which included them.
   parameter change. QQQ 0.76 on the same sample.
   (These plateau figures included the unfinished 11-25 bar; corrected values are in the Recompute section.)
 
+- Buy more below the 200d average (2026-12-01, `analysis/buy_below.py`). PRE-REGISTERED before running:
+  hypothesis: investing more while QQQ is below its 200d average beats investing less, because expected returns are
+  higher after falls (investors demand more to hold stocks when it feels risky). Rule: 50% invested above the average,
+  100% (momentum: the other caps' maximum) below it; no leverage. The live rule (50% below) is the comparison.
+  Candidates: (1) QQQ with the rest in T-bills, daily signal; (2) momentum with caps and the re-armed kill switch,
+  checked at monthly rebalances. Adoption rule: excess Sharpe above the live-rule version, QQQ buy-and-hold AND the QQQ
+  200d trend on 2014+, costs on, with max drawdown at most 10 pts worse than the live-rule version; even then not
+  adopted without paper or out-of-sample evidence. Sensitivity only: momentum with the sell-off rule alone, momentum
+  with no sell-off rule, 20 bps slippage, QQQ rows from 2000.
+  RESULT (2026-12-01, data to 11-30, `python -m analysis.buy_below`): both candidates FAIL, not adopted.
+  2014+, 5 bps slippage (CAGR / excess Sharpe / MaxDD / average invested):
+  QQQ buy-and-hold 18.1% / 0.79 / -35% / 100%; QQQ 200d trend 13.3% / 0.72 / -26% / 84%;
+  QQQ 100 above/50 below 16.0% / 0.80 / -27% / 92%; candidate 1, QQQ 50/100: 11.9% / 0.66 / -29% / 58%;
+  momentum + risk re-armed, live rule 20.5% / 0.73 / -45% / 81%; candidate 2, buy more: 13.3% / 0.65 / -29% / 50%.
+  Each candidate's Sharpe is below all three baselines; drawdown passed (1 pt worse for QQQ, 16 pts better for
+  momentum). 20 bps slippage: 0.63 and 0.62 vs live-rule 0.78 and 0.68. Paired bootstrap Sharpe difference, more
+  minus less: QQQ 95% CI -0.46..0.15, momentum -0.36..0.18, so neither is distinguishable from zero.
+  Candidate 2 barely tests the idea: invested 42% on below-average days vs 51% above, because the kill switch had it
+  in cash on 49% of below-average days (and re-arms only above the average) and sizes change only monthly.
+  Sensitivity, momentum: sell-off rule alone, less below 21.1% / 0.67 / -57% / 92% vs more below
+  16.2% / 0.68 / -43% / 58% (same Sharpe, less money and smaller falls with less invested); all rules but no
+  sell-off rule 20.4% / 0.71 / -45%, close to the live rule (Sharpe 0.71 vs 0.73; 0.65 vs 0.68 at 20 bps).
+  QQQ from 2000 (CAGR / Sharpe / MaxDD): buy-and-hold 8.3% / 0.36 / -83%; trend 8.5% / 0.45 / -43%;
+  100/50 9.0% / 0.43 / -65%; 50/100 4.7% / 0.23 / -78%. 2000-2002 total: -73%, -20%, -50%, -69%;
+  2008-01..2009-03-09: -50%, -11%, -32%, -47%.
+  Limits: no leverage, so buying more below means holding less above; QQQ mix rows ignore the cost of rebalancing
+  between their two halves; the 524 below-average days since 2014 come in 31 stretches (longest 203 days; 233 of the days in
+  2022), so there is little independent evidence.
+
 ## Recompute on data through 2026-11-25 (run 2026-11-26; 2014-02-03..2026-11-25, costs on; no new variants)
 
 Correction: the first recompute (PR #11 / #12, momentum 0.68, QQQ 0.76, "momentum fell 18% in two days") used an
@@ -170,8 +199,9 @@ Yahoo within 0.6 pts for 11-19..11-24 (including 11-23) and disagreed by up to 1
 | Volatility scaling (target 25%) | 1 |
 | QQQ trend windows (100 / 150 / 200d) | 3 |
 | Distribution-day thresholds (4 / 5 / 6) | 3 |
+| Buy more below the 200d average (2 candidates + 3 new comparison rows) | 5 |
 | Parameter plateau check (existing 4x4 grid, no new values, diagnostic only) | 0 new |
-| **Total** | **~80** |
+| **Total** | **~85** |
 
-Best in-sample alpha t-stat among them: 1.85 (63/0/8 lookback, a hindsight pick). None reached 3. With ~80 looks,
+Best in-sample alpha t-stat among them: 1.85 (63/0/8 lookback, a hindsight pick). None reached 3. With ~85 looks,
 that is what noise looks like, which is consistent with "no evidence of edge beyond QQQ".
