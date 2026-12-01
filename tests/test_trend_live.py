@@ -354,3 +354,34 @@ def test_reset_kill_switch_checks_the_account(monkeypatch, actual, allowed):
         assert trend_live.STATE_FILE.read_text() == KILLED_STATE
     assert events()
     assert not (trend_live.LOG_DIR.parent / "momentum_logs").exists()  # trend alerts go to the trend log
+
+
+@pytest.mark.parametrize("equity, killed", [(75_000.0, True), (75_001.0, False)])
+def test_kill_switch_fires_at_25_percent_below_the_peak(monkeypatch, equity, killed):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))  # peak 100k, not yet killed
+    trend_live.run(PaperSimBroker(equity=equity), submit=False, now=WHEN)
+    assert json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"] is killed
+
+
+class FrozenClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return WHEN
+
+
+def test_offline_run_leaves_the_real_state_and_logs_alone(monkeypatch, tmp_path):
+    fake_bench(monkeypatch)
+    monkeypatch.setattr(trend_live, "datetime", FrozenClock)  # main() passes no time to run()
+    real_state, real_logs = tmp_path / "state" / "trend_state.json", tmp_path / "logs" / "trend"
+    real_state.parent.mkdir()
+    real_state.write_text(json.dumps(KILLED))
+    monkeypatch.setattr(trend_live, "ROOT", tmp_path)
+    monkeypatch.setattr(trend_live, "STATE_FILE", real_state)
+    monkeypatch.setattr(trend_live, "LOG_DIR", real_logs)
+    monkeypatch.setattr("sys.argv", ["trend_live.py", "--offline"])
+    trend_live.main()
+    assert real_state.read_text() == json.dumps(KILLED)
+    assert not real_logs.exists()
+    assert (tmp_path / "state" / "offline_trend_state.json").exists()
+    assert list((tmp_path / "logs" / "offline_trend").glob("*.jsonl"))

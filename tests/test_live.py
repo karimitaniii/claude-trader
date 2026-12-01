@@ -717,3 +717,62 @@ def test_offline_needs_no_account_number(monkeypatch, tmp_path):
     monkeypatch.setattr("sys.argv", ["live.py", "--offline", "--reset-kill-switch"])
     live.main()
     assert (tmp_path / "state" / "offline_state.json").exists()
+
+
+# ---------- the orders follow the strategy and the risk layer ----------
+
+LAST_BAR, SIGNAL_DAY = pd.Timestamp("2026-11-23"), pd.Timestamp("2026-10-30")  # for a run at NOON
+
+
+def test_live_trades_the_documented_parameters():
+    assert live.PARAMS == {"top_n": 8, "lookback": 252, "skip": 21}  # DECISIONS.md: the untuned backtest defaults
+
+
+@pytest.mark.parametrize("equity, killed", [(75_000.0, True), (75_001.0, False)])
+def test_kill_switch_fires_at_25_percent_below_the_peak(monkeypatch, equity, killed):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))  # peak 100k, not yet killed
+    live.run(PaperSimBroker(equity=equity), submit=False, now=NOON)
+    assert json.loads(live.STATE_FILE.read_text())["kill"]["killed"] is killed
+
+
+def ordered_weights(broker_, close, equity=100_000.0):
+    return {o.symbol: o.qty * close.at[LAST_BAR, o.symbol] / equity for o in broker_.submitted}
+
+
+@pytest.mark.parametrize("group, top_n, per_name", [
+    ("software", 3, 0.15),       # 33% each, cut by the position cap
+    ("hardware", 3, 0.35 / 3),   # then 45% together, cut by the hardware cap
+    ("semis", 6, 0.50 / 6),      # 90% together, cut by the semis cap
+])
+def test_orders_respect_the_position_and_group_caps(monkeypatch, group, top_n, per_name):
+    close = fake_market(monkeypatch)
+    monkeypatch.setitem(live.PARAMS, "top_n", top_n)
+    monkeypatch.setattr(live, "symbol_groups", lambda syms: pd.Series(group, index=list(syms)))
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    weights = ordered_weights(b, close)
+    assert len(weights) == top_n
+    for weight in weights.values():
+        assert per_name - 0.01 < weight <= per_name + 1e-9  # below only by the whole-share rounding
+
+
+@pytest.mark.parametrize("dip_day, gross", [(SIGNAL_DAY, 0.50), (LAST_BAR, 0.90)])
+def test_sell_off_rule_uses_the_trend_on_the_signal_day(monkeypatch, dip_day, gross):
+    close = fake_market(monkeypatch)
+    monkeypatch.setitem(live.PARAMS, "top_n", 6)  # six names at the 15% cap: 90% unless the sell-off rule cuts it
+    live.load_prices(["QQQ"], refresh=True).loc[dip_day, "QQQ"] = 50.0  # below its average on this one day
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert sum(ordered_weights(b, close).values()) == pytest.approx(gross, abs=0.02)
+
+
+@pytest.mark.parametrize("member", [True, False])
+def test_only_members_on_the_signal_day_are_bought(monkeypatch, member):
+    close = fake_market(monkeypatch)
+    close["A"] = 100 * np.exp(0.008 * np.arange(len(close)))  # by far the strongest momentum
+    live.load_universe("pit", refresh=True)[1].loc[SIGNAL_DAY, "A"] = member
+    b = PaperSimBroker()
+    live.run(b, submit=True, now=NOON)
+    assert len(b.submitted) == 3
+    assert ("A" in {o.symbol for o in b.submitted}) is member
