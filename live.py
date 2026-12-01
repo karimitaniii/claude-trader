@@ -21,7 +21,8 @@ Each run:
      lacks a price on a momentum day when it was already a member; alerts (without aborting) if it joined later.
 
 With --submit, only one rebalance batch is attempted per day, accepted or not, and a failed sell stops the buys.
-Kill-switch liquidations are not limited this way. A run exits while another run of the same strategy is going.
+Kill-switch liquidations are not limited this way. A run exits while another run of the same strategy is going,
+and if the lock file cannot be used it only liquidates a killed account.
 
 Everything goes to logs/YYYY-MM-DD.jsonl; alerts are also printed to stderr.
 """
@@ -151,26 +152,39 @@ def kill_switch_to_state(ks: KillSwitch) -> dict:
 # ---------- the run ----------
 
 @contextmanager
-def only_run(state_file: Path) -> Iterator[None]:
+def only_run(state_file: Path) -> Iterator[bool]:
     """One run (or reset) per state file at a time. Each saves the whole state when it ends, so an overlapping one
-    would overwrite the other's records. The system drops the lock when the process ends, however it ends."""
-    lock = None
+    would overwrite the other's records. The system drops the lock when the process ends, however it ends.
+    Yields False if the lock file cannot be used: the caller may then only liquidate a killed account."""
+    lock, locked = None, False
     try:
         try:
             state_file.parent.mkdir(parents=True, exist_ok=True)
             lock = open(state_file.with_suffix(".lock"), "a")  # "a": an existing file opens even on a full disk
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
         except BlockingIOError:
             log_event("alert", message="another run of this strategy is still going: nothing done, so a killed account "
                       "is not being liquidated by THIS run. Let the other one end (or stop it), then run again")
             raise SystemExit(1)
         except OSError as e:  # a liquidation must still be able to go out
-            log_event("alert", message=f"could not lock the state file: {e!r}; carrying on, make sure no other run "
-                      "is going")
-        yield
+            log_event("alert", message=f"could not lock the state file: {e!r}; only a kill-switch liquidation can run "
+                      "like this, so make sure no other run is going")
+        yield locked
     finally:
         if lock:
             lock.close()
+
+
+def may_save(state: dict, locked: bool) -> bool:
+    """Without the lock only a killed account's state is written: it never rebalances, and the kill must be kept."""
+    return locked or bool((state.get("kill") or {}).get("killed"))
+
+
+def refuse_without_lock() -> None:
+    log_event("alert", message="nothing sent or saved: without the lock only a kill-switch liquidation runs. Fix the "
+              "lock file (see RUNBOOK.md), then run again")
+    raise SystemExit(1)
 
 
 def record_attempt(state: dict, today: pd.Timestamp, save: Callable[[dict], None]) -> None:
@@ -307,11 +321,11 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
     today = pd.Timestamp(now.date())
     tag = today.strftime("%Y%m%d")
     require_account(broker, ACCOUNT_ENV, TREND_ACCOUNT_ENV)
-    with only_run(STATE_FILE):
-        _run_locked(broker, submit, today, tag)
+    with only_run(STATE_FILE) as locked:
+        _run_once(broker, submit, today, tag, locked)
 
 
-def _run_locked(broker: Broker, submit: bool, today: pd.Timestamp, tag: str) -> None:
+def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool) -> None:
     state = load_state()
     log_event("run_start", mode="submit" if submit else "dry_run", broker=type(broker).__name__, params=PARAMS,
               limits=asdict(LIMITS))
@@ -327,12 +341,15 @@ def _run_locked(broker: Broker, submit: bool, today: pd.Timestamp, tag: str) -> 
         if state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
-            try:
-                save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
-            except OSError as e:
-                if not ks.killed:  # trading on unsaved state could repeat orders on the next run
-                    raise
-                log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+            if may_save(state, locked):
+                try:
+                    save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
+                except OSError as e:
+                    if not ks.killed:  # trading on unsaved state could repeat orders on the next run
+                        raise
+                    log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+        if not may_save(state, locked):
+            refuse_without_lock()
         if ks.killed:
             log_event("alert", message=f"KILL SWITCH active: equity {equity:,.0f}, peak {ks.peak:,.0f}, limit "
                       f"{LIMITS.kill_drawdown:.0%}. Manual review + --reset-kill-switch required.")
@@ -416,7 +433,8 @@ def _run_locked(broker: Broker, submit: bool, today: pd.Timestamp, tag: str) -> 
         log_event("alert", message=f"run failed: {e!r}")
         raise
     finally:
-        save_state(state)
+        if may_save(state, locked):
+            save_state(state)
         log_event("run_end")
 
 
@@ -435,7 +453,9 @@ def main() -> None:
 
     if args.reset_kill_switch:
         require_account(broker, ACCOUNT_ENV, TREND_ACCOUNT_ENV)
-        with only_run(STATE_FILE):
+        with only_run(STATE_FILE) as locked:
+            if not locked:
+                refuse_without_lock()
             state = load_state()
             ks = kill_switch_from_state(state)
             ks.reset(broker.last_close_equity())

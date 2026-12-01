@@ -895,6 +895,30 @@ def test_kill_liquidates_even_if_the_lock_file_cannot_be_opened(monkeypatch):
     live.run(b, submit=True, now=NOON)
     assert [(o.symbol, o.side) for o in b.submitted] == [("A", "sell")]
     assert any("could not lock" in m for m in alerts())
+    assert json.loads(live.STATE_FILE.read_text())["kill"]["killed"] is True
+
+
+@pytest.mark.parametrize("submit", [True, False])
+def test_without_the_lock_a_healthy_account_sends_and_saves_nothing(monkeypatch, submit):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(positions={"A": 10.0})
+    with pytest.raises(SystemExit) as stopped:
+        live.run(b, submit=submit, now=NOON)
+    assert stopped.value.code == 1 and b.submitted == []
+    assert json.loads(live.STATE_FILE.read_text()) == KILLED  # nothing to overwrite another run's records with
+    assert any("without the lock" in m for m in alerts())
+
+
+def test_reset_is_refused_without_the_lock(monkeypatch):
+    live.STATE_FILE.write_text(json.dumps(KILLED))
+    live.STATE_FILE.with_suffix(".lock").mkdir()
+    monkeypatch.setattr(live, "AlpacaPaperBroker", lambda: PaperSimBroker(equity=70_000.0))
+    monkeypatch.setattr("sys.argv", ["live.py", "--reset-kill-switch"])
+    with pytest.raises(SystemExit):
+        live.main()
+    assert json.loads(live.STATE_FILE.read_text()) == KILLED
 
 
 def test_a_failed_sell_sends_the_other_sells_but_no_buys(monkeypatch):

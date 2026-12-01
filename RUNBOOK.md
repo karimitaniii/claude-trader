@@ -201,8 +201,12 @@ kinds are also printed to the terminal (stderr).
 - **`another run of this strategy is still going`**: the runner exits (status 1) without doing anything, kill-switch
   liquidation included. Wait for the other run to end, or stop it, then run again. Each run saves the whole state file
   when it ends, so two at once would overwrite each other's records.
-- **`could not lock the state file: ...; carrying on`**: the lock file beside the state file could not be opened. The
-  run continues without that protection: make sure no other run is going, then fix the file or folder.
+- **`could not lock the state file: ...`**: the lock file beside the state file (`state/live_state.lock` or
+  `state/trend_state.lock`) could not be opened or locked. Only a kill-switch liquidation still runs, without that
+  protection, so make sure no other run is going. Then fix the file or folder.
+- **`nothing sent or saved: without the lock only a kill-switch liquidation runs`**: follows the alert above when the
+  account is not killed, and for `--reset-kill-switch`. The runner exits (status 1). Fix the lock file and run again
+  before the cutoff.
 - **`could not save the kill state: ...; liquidating anyway`**: the state file could not be written (for example a
   full disk). The liquidation still goes ahead with `--submit`, but the next run may not remember the kill. Fix the
   disk and check the dashboard. Do not `--submit` again that day. If a later dry run shows no `KILL SWITCH` alert

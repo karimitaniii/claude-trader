@@ -92,11 +92,11 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
     today = pd.Timestamp(now.date())
     tag = today.strftime("%Y%m%d")
     live.require_account(broker, live.TREND_ACCOUNT_ENV, live.ACCOUNT_ENV)
-    with live.only_run(STATE_FILE):
-        _run_locked(broker, submit, today, tag)
+    with live.only_run(STATE_FILE) as locked:
+        _run_once(broker, submit, today, tag, locked)
 
 
-def _run_locked(broker: Broker, submit: bool, today: pd.Timestamp, tag: str) -> None:
+def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool) -> None:
     state = load_state()
     log_event = live.log_event
     log_event("run_start", strategy="qqq_trend", mode="submit" if submit else "dry_run",
@@ -113,12 +113,15 @@ def _run_locked(broker: Broker, submit: bool, today: pd.Timestamp, tag: str) -> 
         if state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
-            try:
-                save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
-            except OSError as e:
-                if not ks.killed:  # trading on unsaved state could repeat orders on the next run
-                    raise
-                log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+            if live.may_save(state, locked):
+                try:
+                    save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
+                except OSError as e:
+                    if not ks.killed:  # trading on unsaved state could repeat orders on the next run
+                        raise
+                    log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+        if not live.may_save(state, locked):
+            live.refuse_without_lock()
         if ks.killed:
             log_event("alert", message=f"KILL SWITCH active: equity {equity:,.0f}, peak {ks.peak:,.0f}, limit "
                       f"{LIMITS.kill_drawdown:.0%}. Manual review + --reset-kill-switch required.")
@@ -166,7 +169,8 @@ def _run_locked(broker: Broker, submit: bool, today: pd.Timestamp, tag: str) -> 
         log_event("alert", message=f"run failed: {e!r}")
         raise
     finally:
-        save_state(state)
+        if live.may_save(state, locked):
+            save_state(state)
         log_event("run_end")
 
 
@@ -188,7 +192,9 @@ def main() -> None:
     if args.reset_kill_switch:
         live.LOG_DIR = LOG_DIR
         live.require_account(broker, live.TREND_ACCOUNT_ENV, live.ACCOUNT_ENV)
-        with live.only_run(STATE_FILE):
+        with live.only_run(STATE_FILE) as locked:
+            if not locked:
+                live.refuse_without_lock()
             state = load_state()
             ks = kill_switch_from_state(state)
             ks.reset(broker.last_close_equity())

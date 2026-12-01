@@ -109,7 +109,7 @@ Current files:
 
 Steps 1-5 done; step 6 started: both paper runners are set up and dry-run tested on the user's Mac; no orders
 submitted yet. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-358 tests pass.
+365 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).

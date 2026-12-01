@@ -419,3 +419,37 @@ def test_reset_is_refused_while_a_run_is_going(monkeypatch):
     with live.only_run(trend_live.STATE_FILE), pytest.raises(SystemExit):
         trend_live.main()
     assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED
+
+
+@pytest.mark.parametrize("submit", [True, False])
+def test_without_the_lock_a_healthy_account_sends_and_saves_nothing(monkeypatch, submit):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker()
+    with pytest.raises(SystemExit) as stopped:
+        trend_live.run(b, submit=submit, now=WHEN)
+    assert stopped.value.code == 1 and b.submitted == []
+    assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED
+    assert any(e["kind"] == "alert" and "without the lock" in e["message"] for e in events())
+
+
+def test_kill_liquidates_even_if_the_lock_file_cannot_be_opened(monkeypatch):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+    assert json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"] is True
+
+
+def test_reset_is_refused_without_the_lock(monkeypatch):
+    monkeypatch.delenv("ALPACA_TREND_API_KEY", raising=False)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    monkeypatch.setattr(trend_live, "AlpacaPaperBroker", lambda key, secret: PaperSimBroker(equity=70_000.0))
+    monkeypatch.setattr("sys.argv", ["trend_live.py", "--reset-kill-switch"])
+    with pytest.raises(SystemExit):
+        trend_live.main()
+    assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED
