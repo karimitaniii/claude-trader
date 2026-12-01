@@ -6,9 +6,13 @@ against `9e82388`). Those files were removed after this list replaced them; read
 First checked 2026-11-27 against `617ad82`; rechecked 2026-11-30 against `5363fba`. Line numbers are `5363fba`'s,
 except `data.py` and `risk.py` from #26, which moved lines in both. Items 39-43 were added 2026-12-01 against
 `66d972f` (#26) and name functions instead of lines.
-Item numbers are kept when an item closes.
+Item numbers are kept when an item closes. Items 44 and 45 come from the 2026-12-01 reviews of the items 4-7 fixes.
 
 ## How it was checked
+
+2026-12-01, on `6a63813` plus the submit-safety changes (items 4-7): 358 tests pass. The new tests for the fixed
+behaviour failed before the change. Fake brokers, and the installed Alpaca SDK with every HTTP request faked: no Alpaca
+call, `--submit`, reset or key access. How Alpaca itself behaves is still untested.
 
 2026-12-01, on `66d972f`: 330 tests pass. Eight deliberate bugs in the shadow start and start equity were put into a
 scratch copy: five caught, three survived (item 20). Items 39-43 come from the reviews of #26 and the current code.
@@ -40,19 +44,16 @@ less likely case, or wrong numbers. **Low** = small or unlikely. No open item ra
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
 | 2 | `--submit` downloads and plans again, then sends with no confirmation, so it can differ from the reviewed dry run (CC missed 2, CX). Printing and the runbook warning exist; nothing binds the two plans | `live.py:290-292, 350-354`, `trend_live.py:125, 148-153`, `RUNBOOK.md:62-64` | C | Medium | Yes |
-| 3 | A month counts as rebalanced when orders are accepted; later rejected or expired orders are not retried (A2). Manual recovery is now documented | `live.py:354-355`, `RUNBOOK.md:223-225` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
-| 4 | One refused order leaves the month open, so every later `--submit` re-sizes the portfolio (A3). "Do not re-submit the same day" is only a runbook rule; Alpaca's refusal of a repeated order ID is untested here (CX says Alpaca's documentation states it) | `live.py:247-253, 350-355`, `broker.py:22`, `RUNBOOK.md:212-222` | R: small extra buys on the next two days | Medium | Yes |
-| 5 | A run killed mid-batch records nothing about orders already accepted; the next run plans again from current positions (CX) | `live.py:351-361` | R: stopped after 1 order, the next run sent all 3 again | Medium | Yes |
-| 6 | If a sell fails, the buys are still sent (VS). Effect on buying power at Alpaca is unknown | `live.py:89, 247-252` | R | Low | Yes |
-| 7 | No request timeout, and the SDK retries 429 and 504 on order POSTs: a hung call can pass the cutoff, an accepted order can be reported failed (A32). The per-order cutoff check does not stop a hung call | `broker.py:46, 73, 78`; installed `alpaca/common/rest.py:113-131, 198` | C (outcome unverifiable) | Medium | Yes |
+| 3 | A month counts as rebalanced when orders are accepted; later rejected or expired orders are not retried (A2). Manual recovery is documented. Decided 2026-12-01: no automatic retry | `live.py:354-355`, `RUNBOOK.md:223-225` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
 | 8 | An empty broker calendar passes the freshness check, and a month-end row missing from both the stock and QQQ downloads silently moves the signal day earlier (A31, CX). A day missing from only one download now aborts (#21) | `live.py:183-189, 192-203, 317, 322-330`, `broker.py:90` | R: with 10-30 missing from both, signal day became 10-29, no alert | Low | Yes |
 | 9 | A missing state file silently starts un-killed with no month recorded; a corrupt one stops the run with nothing logged (A12). Saving is now atomic (fixed part) | `live.py:101-104, 261`, `trend_live.py:65-68, 95` | R: both | Medium | Yes, if `state/` is touched |
 | 10 | Momentum sizes on the previous close at up to 100% gross, no cash buffer (VS). Already listed as a known item | `live.py:81, 350` | C | Low | Yes, if exposure is near 100% |
 
 Manual checks for 12-01 that need no code (CC, CX): dry run on 12-01 and review the picks (a dry run dated 11-30 or
 earlier still uses the 10-30 signal, so it cannot preview them); compare the submit run's `planned_order` and `alert`
-lines with that dry run (item 2); after any failure stop and follow `RUNBOOK.md` "Failed or unfilled orders" (items
-3-7); keep `state/` (item 9); run again on 12-02 to log fills.
+lines with that dry run (item 2); after any failure stop and follow `RUNBOOK.md` "Failed or unfilled orders" (item 3);
+keep `state/` (item 9); run again on 12-02 to log fills. A checkout without the item 4-7 fixes relies on that section
+for those too.
 
 ## Next: right after the first fills
 
@@ -77,8 +78,13 @@ lines with that dry run (item 2); after any failure stop and follow `RUNBOOK.md`
 | 27 | Equity 0 on the first run fires the kill switch (A20). Unfunded account only | `risk.py:121-122` | R | Low | No |
 | 28 | Any `side` other than `buy` becomes a sell; a mistyped risk group caps nothing (A27). Current callers are correct | `broker.py:69`, `risk.py:84-89` | R (group), C (side) | Low | No |
 
+| # | Finding (source) | Where now | Check | Sev | 12-01 |
+|---|---|---|---|---|---|
+| 45 | If the final state save fails after orders went out, the run logs no alert and no `run_end`, the save error replaces any earlier one, and the month record is lost; the day record is already saved, so the risk is a new plan on a later day (found reviewing items 4-7) | the `finally` blocks in `live.py` and `trend_live.py` | C | Low | No |
+
 Liquidation retries reuse the same `-kill` order ID within a day (CX), so a same-day retry may be refused. The runbook
-now says not to re-submit that day (`RUNBOOK.md:212-214`); it is part of item 4.
+says not to re-submit that day ("Failed or unfilled orders"). The code deliberately does not block it (decided
+2026-12-01, with item 4): selling out must stay possible.
 
 ## Before the January rebalance
 
@@ -119,14 +125,12 @@ All Low, none changes behaviour. Only `RUNBOOK.md` rows are worth reading before
 | Where now | Says | Reality |
 |---|---|---|
 | `RUNBOOK.md:120` | `signal` only on rebalance days | the trend runner logs it on normal days |
-| `RUNBOOK.md:124` | `no_orders` = already at target | trend also uses it for "already submitted today" |
 | `RUNBOOK.md:101-102` | 15:35 is in both runner headers | not in `trend_live.py` |
 | `RUNBOOK.md` and `CLAUDE.md` known items | earnings errors skip names silently | exceptions are printed; only empty replies are silent (CX) |
 | `live.py:8` | reset re-arms at current equity | previous-close equity |
 | `trend_live.py:3` | holds 100% QQQ | 98% target (lines 15-16 say so) |
 | `risk.py:104` | kill switch has cooldown and trend re-arm | default is a manual-reset hard stop |
 | `broker.py:5` | keys `ALPACA_API_KEY/SECRET_KEY` | also the `ALPACA_TREND_*` pair |
-| `broker.py:22` | a same-day re-run cannot double-submit | untested here |
 | `broker.py:76` | cutoff about 15:50 ET | refuses with under 15 minutes left |
 | `data.py:85` | T-bill rate for reporting and scoring only | also the cash return in `analysis/qqq_trend.py` |
 | `data.py:11-14` | static list to be replaced | already replaced (item 36) |
@@ -143,6 +147,11 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 
 | Finding | Fix | Fixed by | Check |
 |---|---|---|---|
+| Item 4: after a refused order, any later `--submit` re-sized the portfolio | neither runner sends a second rebalance or trend batch the day one was attempted. A retry on a later day still plans from the current positions, so it can include small resizing orders (kept, documented in the runbook) | branch `fix/submit-safety` | tests |
+| Item 5: a killed run recorded nothing about accepted orders | the day is saved before the first order is sent; if it cannot be saved, nothing is sent | branch `fix/submit-safety` | tests |
+| Item 6: buys were sent after a failed sell | the other sells are still attempted, no buy is sent. "Failed" means refused or no reply at submit time, not a later rejection | branch `fix/submit-safety` | tests |
+| Item 44 (found reviewing this branch): a run that overlapped another saved its older state over the other's records, so a batch could go out twice | one run or reset per state file at a time (a file lock); the second exits with an alert. If the lock file cannot be opened the run alerts and carries on | branch `fix/submit-safety` | R before, tests after |
+| Item 7: no request timeout, order POSTs resent on 504 | 20 s limit on connecting and on each wait for data, for every request (not a limit on the whole request); order POSTs are resent only on 429. A lost reply still reports an order as failed although Alpaca may hold it (no reconciliation; the runbook says to check) | branch `fix/submit-safety` | tests against the installed SDK; unverified against Alpaca |
 | Item 14: slippage uses freshly downloaded unadjusted closes; fills without a close are reported | `compare.py` | #26 | tests |
 | Item 15: partly filled orders count in slippage and the start date | `compare.py` | #26 | tests |
 | Item 16: equity is filed under the session before the run; non-trading-day runs are skipped | `compare.py` | #26 | tests |
@@ -173,7 +182,7 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 - **CC and CX corrections to `AUDIT.md`'s text**: A5's "no cap ever fires" and "helper compared with itself" are
   overstated, and a trend `main()` guard test existed; "costs applied in every research path" is wrong (item 31);
   risk-loop vs vectorbt gap measured 0.10-0.16%, not 0.13%; 14 CodeRabbit findings claimed but 13 listed (the missing
-  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30 and 330 after #26.
+  one, if any, is unknown); A7 rated Medium here; wrong line numbers in A23 and A37; "81 tests" was 191 on 11-27, 278 on 11-30, 330 after #26 and 358 with the submit-safety changes.
 - **CX on A3, A13, A16, A19, A23, A24, VS on A3**: wording qualifications, folded into the items above.
 - **Priority advice** (CX, VS, CC "Must do" changes): promoting A6, A8, A19 and account checks is done (#19, #20);
   the rest is items 2-10 and the manual checks.

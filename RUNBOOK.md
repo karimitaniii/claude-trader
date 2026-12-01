@@ -68,7 +68,8 @@ python trend_live.py
    orders. For example, any run dated 2026-11-30 (New York) or earlier in November uses the 10-30 signal; the
    11-30 signal is used from 2026-12-01. Momentum also trades on a kill-switch liquidation. The trend strategy
    plans an order whenever what it wants (in or out of QQQ) differs from what it holds. Submit each strategy once
-   per day:
+   per day. Once a rebalance or trend order has been attempted, accepted or not, the runner does not send another
+   that day (kill-switch liquidations are not limited this way):
 
 ```bash
 python live.py --submit
@@ -121,7 +122,7 @@ kinds are also printed to the terminal (stderr).
 | `risk` | targets after the risk layer; `fired` lists any caps or sell-off rules that changed them | note any cap that fired |
 | `planned_order` | one order in the plan (symbol, quantity, side), printed on dry and submit runs | review |
 | `dry_run` | dry run only: the number of planned orders (nothing was sent) | none |
-| `no_orders` | the plan is already at target | none |
+| `no_orders` | the plan is already at target; trend also: an order was already attempted today | if that attempt failed or was interrupted, see "Failed or unfilled orders" |
 | `no_rebalance` | this month is already rebalanced | none |
 | `pre_submit` | state and log were writable just before sending new orders | none |
 | `order_submitted` | an order was accepted by Alpaca (paper) | confirm it later as a `fill` |
@@ -186,7 +187,22 @@ kinds are also printed to the terminal (stderr).
   before the next rebalance.
 - **`not submitting: ...; N of M orders were attempted`**: the cutoff passed, the market is closed, or the cutoff
   check itself failed. It runs before each order, so the first N may already be in the account. See "Failed or
-  unfilled orders".
+  unfilled orders". **If N is 0 and no earlier run today sent an order**, nothing is in the account and the day is not
+  used up: fix the cause and run `--submit` again before the cutoff.
+- **`not submitting: a rebalance order was already attempted today`** (momentum): an earlier `--submit` today got as
+  far as sending an order and did not complete the rebalance (an order failed, the batch was cut off, or the run was
+  stopped). Nothing is sent. See "Failed or unfilled orders".
+- **`not submitting: an order was already attempted today`** (trend): an earlier `--submit` today sent, or tried to
+  send, an order. Nothing is sent. If it was accepted there is nothing to do; otherwise see "Failed or unfilled
+  orders".
+- **`a sell failed: not sending the N buy order(s)`**: the other sells were still attempted, the buys were not. See
+  "Failed or unfilled orders". If the same sell fails again on the next trading day, read its `error` line and settle
+  that position in the dashboard first: the buys stay unsent as long as the sell fails.
+- **`another run of this strategy is still going`**: the runner exits (status 1) without doing anything, kill-switch
+  liquidation included. Wait for the other run to end, or stop it, then run again. Each run saves the whole state file
+  when it ends, so two at once would overwrite each other's records.
+- **`could not lock the state file: ...; carrying on`**: the lock file beside the state file could not be opened. The
+  run continues without that protection: make sure no other run is going, then fix the file or folder.
 - **`could not save the kill state: ...; liquidating anyway`**: the state file could not be written (for example a
   full disk). The liquidation still goes ahead with `--submit`, but the next run may not remember the kill. Fix the
   disk and check the dashboard. Do not `--submit` again that day. If a later dry run shows no `KILL SWITCH` alert
@@ -195,8 +211,10 @@ kinds are also printed to the terminal (stderr).
   order is refused, but a kill-switch liquidation still goes ahead, so copy the terminal output: it may be the only
   record. Fix the disk, check the dashboard, and do not `--submit` again that day if any order was sent. A fill or
   unfilled-order event that could not be written is logged by a later run, within the 7-day lookback.
-- **`order failed: <client_order_id>`**: an order was rejected at submit time. The run keeps going for the other
-  orders. Read the `error` line next to it, then see "Failed or unfilled orders".
+- **`order failed: <client_order_id>`**: an order was rejected at submit time, or no usable reply came back (a request
+  gives up when connecting, or any wait for data, takes 20 seconds, and an order is not resent after a gateway
+  timeout), so Alpaca may have accepted it. The run keeps going for the other orders, except that no buy is sent after a failed sell. Read the
+  `error` line next to it, then see "Failed or unfilled orders".
 - **`order <id> ended <status>`**: an order was not filled (for example `rejected`). See "Failed or unfilled orders".
 - **`run failed`** (with an `error` before it): the run stopped with an exception. The terminal shows the traceback
   (the `error` line holds only the message). If today's log has any `order_submitted` line, or an `error` line with
@@ -207,10 +225,12 @@ kinds are also printed to the terminal (stderr).
 ## Failed or unfilled orders
 
 Applies after any failed, cut-off, interrupted or unfilled order, and whenever a run that sent orders ended in an
-alert or error.
+alert or error. A run stopped by hand or by a power cut may log no alert: a `pre_submit` or `planned_order` line on a
+`--submit` run with no `order_submitted` line for it means "check the dashboard".
 
-1. **Do not run `--submit` again that day.** Order IDs repeat within a day (`tm-YYYYMMDD-TICKER-side`, `-kill` for
-   liquidations), and how Alpaca treats a repeated ID has not been tested here.
+1. **Do not run `--submit` again that day.** The runners refuse a second rebalance or trend batch once an order was
+   attempted. They do not refuse a second liquidation, so there the rule is yours. Order IDs repeat within a day
+   (`tm-YYYYMMDD-TICKER-side`, `-kill` for liquidations), and how Alpaca treats a repeated ID has not been tested here.
 2. In the Alpaca paper dashboard, check every order and the positions.
 3. On the next trading day, once no earlier order is still open, do a dry run. This also logs the earlier fills
    (the runners only look back 7 days).

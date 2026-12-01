@@ -354,3 +354,68 @@ def test_reset_kill_switch_checks_the_account(monkeypatch, actual, allowed):
         assert trend_live.STATE_FILE.read_text() == KILLED_STATE
     assert events()
     assert not (trend_live.LOG_DIR.parent / "momentum_logs").exists()  # trend alerts go to the trend log
+
+
+def refusing(order):
+    raise RuntimeError("rejected")
+
+
+def test_no_second_order_the_same_day_after_a_refusal(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    b.submit_market_on_close = refusing
+    trend_live.run(b, submit=True, now=WHEN)
+    again = PaperSimBroker()
+    trend_live.run(again, submit=True, now=WHEN)
+    assert again.submitted == []
+    assert any(e["kind"] == "alert" and "already attempted today" in e["message"] for e in events())
+    next_day = PaperSimBroker()
+    trend_live.run(next_day, submit=True, now=datetime(2026, 11, 25, 12, 0, tzinfo=live.ET))
+    assert [(o.symbol, o.side) for o in next_day.submitted] == [("QQQ", "buy")]
+
+
+def test_the_attempt_is_on_disk_before_the_order_is_sent(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    seen = []
+    send = b.submit_market_on_close
+    b.submit_market_on_close = (
+        lambda o: seen.append(json.loads(trend_live.STATE_FILE.read_text()).get("last_submit_day")) or send(o))
+    trend_live.run(b, submit=True, now=WHEN)
+    assert seen == ["2026-11-24"]
+
+
+def test_a_dry_run_after_an_attempt_plans_nothing_and_does_not_alert(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    trend_live.run(b, submit=True, now=WHEN)
+    trend_live.run(b, submit=False, now=WHEN)
+    kinds = [e["kind"] for e in events()]
+    assert kinds[-2] == "no_orders" and "alert" not in kinds and "dry_run" not in kinds
+
+
+def test_an_earlier_attempt_does_not_block_a_liquidation(monkeypatch):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps({**KILLED, "last_submit_day": "2026-11-24"}))
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+
+
+def test_a_run_that_overlaps_another_is_refused(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    with live.only_run(trend_live.STATE_FILE), pytest.raises(SystemExit):
+        trend_live.run(b, submit=True, now=WHEN)
+    assert b.submitted == []
+    assert any(e["kind"] == "alert" and "another run" in e["message"] for e in events())
+
+
+def test_reset_is_refused_while_a_run_is_going(monkeypatch):
+    monkeypatch.delenv("ALPACA_TREND_API_KEY", raising=False)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    monkeypatch.setattr(trend_live, "AlpacaPaperBroker", lambda key, secret: PaperSimBroker(equity=70_000.0))
+    monkeypatch.setattr("sys.argv", ["trend_live.py", "--reset-kill-switch"])
+    with live.only_run(trend_live.STATE_FILE), pytest.raises(SystemExit):
+        trend_live.main()
+    assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED

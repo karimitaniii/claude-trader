@@ -24,7 +24,9 @@ Current files:
                  orders with deterministic client_order_id; `PaperSimBroker` for offline runs/tests
 - `live.py`      daily runner: fills -> fresh prices (today's partial bar dropped) -> kill switch ->
                  monthly targets from previous month-end close -> risk layer -> whole-share orders.
-                 Dry run by default; `--submit` sends to paper. Logs: `logs/YYYY-MM-DD.jsonl`,
+                 Dry run by default; `--submit` sends to paper: one rebalance batch a day at most (both runners;
+                 liquidations excepted), no buys after a failed sell. One run per strategy at a time (file lock).
+                 Logs: `logs/YYYY-MM-DD.jsonl`,
                  state: `state/live_state.json` (`--offline` uses separate files). Exits unless the broker's
                  account number equals `ALPACA_ACCOUNT_NUMBER` (reset included)
 - `trend_live.py` second paper strategy for live comparison: hold QQQ while above its 200d average, else cash.
@@ -107,7 +109,7 @@ Current files:
 
 Steps 1-5 done; step 6 started: both paper runners are set up and dry-run tested on the user's Mac; no orders
 submitted yet. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-330 tests pass.
+358 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).

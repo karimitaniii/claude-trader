@@ -92,6 +92,11 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
     today = pd.Timestamp(now.date())
     tag = today.strftime("%Y%m%d")
     live.require_account(broker, live.TREND_ACCOUNT_ENV, live.ACCOUNT_ENV)
+    with live.only_run(STATE_FILE):
+        _run_locked(broker, submit, today, tag)
+
+
+def _run_locked(broker: Broker, submit: bool, today: pd.Timestamp, tag: str) -> None:
     state = load_state()
     log_event = live.log_event
     log_event("run_start", strategy="qqq_trend", mode="submit" if submit else "dry_run",
@@ -141,7 +146,12 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
             return
 
         if state.get("last_submit_day") == today.date().isoformat():
-            log_event("no_orders", message="already submitted today; the order fills at the close")
+            message = ("an order was already attempted today; if accepted it fills at the close, otherwise see "
+                       "RUNBOOK.md 'Failed or unfilled orders'")
+            if submit:
+                log_event("alert", message=f"not submitting: {message}")
+            else:
+                log_event("no_orders", message=message)
             return
         if live.missing_last_session(broker, today, last_bar):
             return
@@ -150,8 +160,7 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
         if submit and orders:  # fail before trading: unrecorded orders would be planned again
             save_state(state)
             log_event("pre_submit", required=True, n_orders=len(orders))
-        if live.submit_all(broker, orders, submit) and submit and orders:
-            state["last_submit_day"] = today.date().isoformat()
+        live.submit_all(broker, orders, submit, lambda: live.record_attempt(state, today, save_state))
     except Exception as e:
         log_event("error", where="run", error=repr(e))
         log_event("alert", message=f"run failed: {e!r}")
@@ -179,12 +188,13 @@ def main() -> None:
     if args.reset_kill_switch:
         live.LOG_DIR = LOG_DIR
         live.require_account(broker, live.TREND_ACCOUNT_ENV, live.ACCOUNT_ENV)
-        state = load_state()
-        ks = kill_switch_from_state(state)
-        ks.reset(broker.last_close_equity())
-        state["kill"] = kill_switch_to_state(ks)
-        save_state(state)
-        live.log_event("manual_reset", new_peak=ks.peak)
+        with live.only_run(STATE_FILE):
+            state = load_state()
+            ks = kill_switch_from_state(state)
+            ks.reset(broker.last_close_equity())
+            state["kill"] = kill_switch_to_state(ks)
+            save_state(state)
+            live.log_event("manual_reset", new_peak=ks.peak)
         return
     run(broker, submit=args.submit)
 
