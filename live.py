@@ -20,15 +20,23 @@ Each run:
      stock and QQQ trading days differ from the momentum lookback day on or either repeats a date, or if a member
      lacks a price on a momentum day when it was already a member; alerts (without aborting) if it joined later.
 
+With --submit, only one rebalance batch is attempted per day, accepted or not, a failed sell stops the buys, and no
+order goes out once the New York date has changed since the run started. Kill-switch liquidations are not limited
+this way. A run exits while another run of the same strategy is going, and if the lock file cannot be used it only
+liquidates a killed account.
+
 Everything goes to logs/YYYY-MM-DD.jsonl; alerts are also printed to stderr.
 """
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import math
 import os
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -101,7 +109,8 @@ def liquidation_orders(positions: dict[str, float], date_tag: str) -> list[Order
 def load_state() -> dict:
     if STATE_FILE.exists():
         return json.loads(STATE_FILE.read_text())
-    return {"last_rebalance_month": None, "last_kill_check": None, "kill": None, "logged_orders": []}
+    return {"last_rebalance_month": None, "last_submit_day": None, "last_kill_check": None, "kill": None,
+            "logged_orders": []}
 
 
 def save_state(state: dict) -> None:
@@ -142,6 +151,50 @@ def kill_switch_to_state(ks: KillSwitch) -> dict:
 
 
 # ---------- the run ----------
+
+@contextmanager
+def only_run(state_file: Path) -> Iterator[bool]:
+    """One run (or reset) per state file at a time. Each saves the whole state when it ends, so an overlapping one
+    would overwrite the other's records. The system drops the lock when the process ends, however it ends.
+    Yields False if the lock file cannot be used: the caller may then only liquidate a killed account."""
+    lock, locked = None, False
+    try:
+        try:
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            lock = open(state_file.with_suffix(".lock"), "a")  # "a": an existing file opens even on a full disk
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
+        except BlockingIOError:
+            log_event("alert", message="another run of this strategy is still going: nothing done, so a killed account "
+                      "is not being liquidated by THIS run. Let the other one end (or stop it), then run again")
+            raise SystemExit(1)
+        except OSError as e:  # a liquidation must still be able to go out
+            log_event("alert", message=f"could not lock the state file: {e!r}; only a kill-switch liquidation can run "
+                      "like this, so make sure no other run is going")
+        yield locked
+    finally:
+        if lock:
+            lock.close()
+
+
+def may_save(state: dict, locked: bool) -> bool:
+    """Without the lock only a killed account's state is written: it never rebalances, and the kill must be kept."""
+    return locked or bool((state.get("kill") or {}).get("killed"))
+
+
+def refuse_without_lock() -> None:
+    log_event("alert", message="nothing sent or saved: without the lock only a kill-switch liquidation runs. Fix the "
+              "lock file (see RUNBOOK.md), then run again")
+    raise SystemExit(1)
+
+
+def record_attempt(state: dict, today: pd.Timestamp, save: Callable[[dict], None]) -> None:
+    """Put on disk that an order is about to go out today, so no later run (even after a killed process) sends
+    another batch the same day. Kill-switch liquidations do not record or check this."""
+    day = today.date().isoformat()
+    save({**state, "last_submit_day": day})
+    state["last_submit_day"] = day  # only once saved: a failed save sends nothing, so must not use up the day
+
 
 def log_order_updates(broker: Broker, state: dict, today: pd.Timestamp) -> None:
     final = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced"}
@@ -225,7 +278,14 @@ def history_is_incomplete(index: pd.DatetimeIndex, eligible: pd.DataFrame, signa
     return False
 
 
-def submit_all(broker: Broker, orders: list[OrderRequest], submit: bool) -> bool:
+def submit_all(
+    broker: Broker, orders: list[OrderRequest], submit: bool, before_first_send: Callable[[], None] | None = None,
+    date_changed: Callable[[], bool] | None = None,
+) -> bool:
+    """Plan lines, then with `submit` the orders in the given order (sells first). True if there was nothing to
+    send or every order was accepted. A failed sell stops the buys. `before_first_send` runs once, just before the
+    first order goes out. `date_changed` is asked before each order, and True stops the batch: a rebalance must not go
+    out on another day than the one it is planned and recorded under. Liquidations pass neither."""
     if not orders:
         log_event("no_orders")
         return True
@@ -234,30 +294,47 @@ def submit_all(broker: Broker, orders: list[OrderRequest], submit: bool) -> bool
     if not submit:
         log_event("dry_run", n_orders=len(orders), orders=[asdict(o) for o in orders])
         return False
-    all_ok = True
+    all_ok, sell_failed = True, False
     for i, o in enumerate(orders):
+        if sell_failed and o.side == "buy":  # the cash and the room the sale was to free are not there
+            log_event("alert", message=f"a sell failed: not sending the {len(orders) - i} buy order(s)")
+            return False
         try:
             ok, why = broker.can_submit_moc()  # per order: a slow batch can cross the cutoff
         except Exception as e:  # cannot tell the time to close: send nothing more
             log_event("error", where="cutoff_check", error=repr(e))
             ok, why = False, f"cutoff check failed: {e!r}"
+        if ok and date_changed and date_changed():  # asked last: a machine that slept wakes into an open market
+            ok, why = False, "the New York date changed since the run started"
         if not ok:
             log_event("alert", message=f"not submitting: {why}; {i} of {len(orders)} orders were attempted")
             return False
+        if i == 0 and before_first_send:
+            before_first_send()
         try:
             log_event("order_submitted", **broker.submit_market_on_close(o))
-        except Exception as e:  # keep going; every failure is logged and alerted
+        except Exception as e:  # keep going (but no buys after a failed sell); every failure is logged and alerted
             all_ok = False
+            sell_failed = sell_failed or o.side == "sell"
             log_event("error", where="submit", order=asdict(o), error=repr(e))
             log_event("alert", message=f"order failed: {o.client_order_id}")
     return all_ok
 
 
 def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
-    now = now or datetime.now(ET)
-    today = pd.Timestamp(now.date())
+    today = pd.Timestamp((now or datetime.now(ET)).date())
     tag = today.strftime("%Y%m%d")
+
+    def date_changed() -> bool:
+        return (now or datetime.now(ET)).date() != today.date()
+
     require_account(broker, ACCOUNT_ENV, TREND_ACCOUNT_ENV)
+    with only_run(STATE_FILE) as locked:
+        _run_once(broker, submit, today, tag, locked, date_changed)
+
+
+def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool,
+              date_changed: Callable[[], bool]) -> None:
     state = load_state()
     log_event("run_start", mode="submit" if submit else "dry_run", broker=type(broker).__name__, params=PARAMS,
               limits=asdict(LIMITS))
@@ -273,12 +350,15 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
         if state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
-            try:
-                save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
-            except OSError as e:
-                if not ks.killed:  # trading on unsaved state could repeat orders on the next run
-                    raise
-                log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+            if may_save(state, locked):
+                try:
+                    save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
+                except OSError as e:
+                    if not ks.killed:  # trading on unsaved state could repeat orders on the next run
+                        raise
+                    log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+        if not may_save(state, locked):
+            refuse_without_lock()
         if ks.killed:
             log_event("alert", message=f"KILL SWITCH active: equity {equity:,.0f}, peak {ks.peak:,.0f}, limit "
                       f"{LIMITS.kill_drawdown:.0%}. Manual review + --reset-kill-switch required.")
@@ -311,6 +391,10 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
         month = today.strftime("%Y-%m")
         if state.get("last_rebalance_month") == month:
             log_event("no_rebalance", message=f"already rebalanced for {month}")
+            return
+        if submit and state.get("last_submit_day") == today.date().isoformat():
+            log_event("alert", message="not submitting: a rebalance order was already attempted today. Check the "
+                      "dashboard, and see RUNBOOK.md 'Failed or unfilled orders'")
             return
         if missing_last_session(broker, today, last_bar):
             return
@@ -351,14 +435,16 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
         if submit:  # fail before trading: unrecorded orders would be planned again
             save_state(state)
             log_event("pre_submit", required=True, n_orders=len(orders))
-        if submit_all(broker, orders, submit) and submit:
+        all_ok = submit_all(broker, orders, submit, lambda: record_attempt(state, today, save_state), date_changed)
+        if all_ok and submit:
             state["last_rebalance_month"] = month
     except Exception as e:
         log_event("error", where="run", error=repr(e))
         log_event("alert", message=f"run failed: {e!r}")
         raise
     finally:
-        save_state(state)
+        if may_save(state, locked):
+            save_state(state)
         log_event("run_end")
 
 
@@ -377,12 +463,15 @@ def main() -> None:
 
     if args.reset_kill_switch:
         require_account(broker, ACCOUNT_ENV, TREND_ACCOUNT_ENV)
-        state = load_state()
-        ks = kill_switch_from_state(state)
-        ks.reset(broker.last_close_equity())
-        state["kill"] = kill_switch_to_state(ks)
-        save_state(state)
-        log_event("manual_reset", new_peak=ks.peak)
+        with only_run(STATE_FILE) as locked:
+            if not locked:
+                refuse_without_lock()
+            state = load_state()
+            ks = kill_switch_from_state(state)
+            ks.reset(broker.last_close_equity())
+            state["kill"] = kill_switch_to_state(ks)
+            save_state(state)
+            log_event("manual_reset", new_peak=ks.peak)
         return
     run(broker, submit=args.submit)
 

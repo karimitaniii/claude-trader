@@ -3,7 +3,9 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
 import pytest
+import requests
 from alpaca.common.enums import BaseURL
+from alpaca.common.exceptions import APIError
 from alpaca.trading.enums import OrderSide, OrderStatus, QueryOrderStatus, TimeInForce
 
 from broker import AlpacaPaperBroker, OrderRequest
@@ -12,6 +14,7 @@ from broker import AlpacaPaperBroker, OrderRequest
 class FakeClient:
     def __init__(self, minutes_left=60.0, is_open=True, url=BaseURL.TRADING_PAPER):
         self.minutes_left, self.is_open, self._base_url, self.sent = minutes_left, is_open, url, []
+        self._session = NS(request=lambda *args, **kwargs: None)
 
     def get_account(self):
         return NS(last_equity="101000.5", equity="90000", account_number="PA-TEST")
@@ -89,3 +92,77 @@ def test_reads_positions_and_all_orders(monkeypatch):
 
 def test_reads_the_account_number(monkeypatch):
     assert adapter(monkeypatch, FakeClient()).account_number() == "PA-TEST"
+
+
+def sdk_adapter(monkeypatch, status):
+    """The adapter on the real SDK client, with every HTTP request answered by `status`; returns (broker, calls)."""
+    calls = []
+
+    def request(session, method, url, **kwargs):
+        calls.append((method, kwargs.get("timeout")))
+        response = requests.Response()
+        response.status_code, response.url, response._content = status, url, b'{"message": "no"}'
+        return response
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)  # the SDK waits between retries
+    monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "test-secret")
+    return AlpacaPaperBroker(), calls
+
+
+ORDER = OrderRequest("NVDA", 7, "buy", "tm-x")
+
+
+@pytest.mark.parametrize("status", [504,   # it may have been accepted: never send it twice
+                                    429])  # a resend would skip the runner's date and cutoff checks
+def test_an_order_post_is_never_resent(monkeypatch, status):
+    broker, calls = sdk_adapter(monkeypatch, status)
+    with pytest.raises(APIError):
+        broker.submit_market_on_close(ORDER)
+    assert [method for method, _ in calls] == ["POST"]
+
+
+def test_reads_are_still_retried_after_a_gateway_timeout(monkeypatch):
+    broker, calls = sdk_adapter(monkeypatch, 504)
+    with pytest.raises(APIError):
+        broker.positions()
+    assert [method for method, _ in calls] == ["GET"] * 4
+
+
+@pytest.mark.parametrize("call", [lambda b: b.submit_market_on_close(ORDER), lambda b: b.positions()])
+def test_every_request_has_a_timeout(monkeypatch, call):
+    broker, calls = sdk_adapter(monkeypatch, 403)
+    with pytest.raises(APIError):
+        call(broker)
+    assert [timeout for _, timeout in calls] == [20]
+
+
+def test_an_order_that_times_out_is_sent_once(monkeypatch):
+    calls = []
+
+    def silent(session, method, url, **kwargs):
+        calls.append(method)
+        raise requests.exceptions.ReadTimeout("no reply")
+
+    monkeypatch.setattr(requests.Session, "request", silent)
+    monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "test-secret")
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        AlpacaPaperBroker().submit_market_on_close(ORDER)
+    assert calls == ["POST"]
+
+
+@pytest.mark.parametrize("wrong", [0, 1])  # the reading client, the order client
+def test_refuses_if_either_client_is_not_paper(monkeypatch, wrong):
+    clients = [FakeClient(), FakeClient()]
+    clients[wrong]._base_url = BaseURL.TRADING_LIVE
+    handed_out = iter(clients)
+    flags = []
+    monkeypatch.setenv("ALPACA_API_KEY", "test-key")
+    monkeypatch.setenv("ALPACA_SECRET_KEY", "test-secret")
+    monkeypatch.setattr("alpaca.trading.client.TradingClient",
+                        lambda key, secret, paper: flags.append(paper) or next(handed_out))
+    with pytest.raises(RuntimeError, match="paper endpoint"):
+        AlpacaPaperBroker()
+    assert flags == [True, True]

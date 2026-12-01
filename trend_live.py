@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -88,10 +89,19 @@ def kill_switch_to_state(ks: KillSwitch) -> dict:
 
 def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
     live.LOG_DIR = LOG_DIR  # live.log_event writes here, so trend logs never mix with momentum logs
-    now = now or datetime.now(live.ET)
-    today = pd.Timestamp(now.date())
+    today = pd.Timestamp((now or datetime.now(live.ET)).date())
     tag = today.strftime("%Y%m%d")
+
+    def date_changed() -> bool:
+        return (now or datetime.now(live.ET)).date() != today.date()
+
     live.require_account(broker, live.TREND_ACCOUNT_ENV, live.ACCOUNT_ENV)
+    with live.only_run(STATE_FILE) as locked:
+        _run_once(broker, submit, today, tag, locked, date_changed)
+
+
+def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool,
+              date_changed: Callable[[], bool]) -> None:
     state = load_state()
     log_event = live.log_event
     log_event("run_start", strategy="qqq_trend", mode="submit" if submit else "dry_run",
@@ -108,12 +118,15 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
         if state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
-            try:
-                save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
-            except OSError as e:
-                if not ks.killed:  # trading on unsaved state could repeat orders on the next run
-                    raise
-                log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+            if live.may_save(state, locked):
+                try:
+                    save_state(state)  # now: a killed process skips `finally`, and the later downloads can hang
+                except OSError as e:
+                    if not ks.killed:  # trading on unsaved state could repeat orders on the next run
+                        raise
+                    log_event("alert", message=f"could not save the kill state: {e!r}; liquidating anyway")
+        if not live.may_save(state, locked):
+            live.refuse_without_lock()
         if ks.killed:
             log_event("alert", message=f"KILL SWITCH active: equity {equity:,.0f}, peak {ks.peak:,.0f}, limit "
                       f"{LIMITS.kill_drawdown:.0%}. Manual review + --reset-kill-switch required.")
@@ -141,7 +154,12 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
             return
 
         if state.get("last_submit_day") == today.date().isoformat():
-            log_event("no_orders", message="already submitted today; the order fills at the close")
+            message = ("an order was already attempted today; if accepted it fills at the close, otherwise see "
+                       "RUNBOOK.md 'Failed or unfilled orders'")
+            if submit:
+                log_event("alert", message=f"not submitting: {message}")
+            else:
+                log_event("no_orders", message=message)
             return
         if live.missing_last_session(broker, today, last_bar):
             return
@@ -150,14 +168,14 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
         if submit and orders:  # fail before trading: unrecorded orders would be planned again
             save_state(state)
             log_event("pre_submit", required=True, n_orders=len(orders))
-        if live.submit_all(broker, orders, submit) and submit and orders:
-            state["last_submit_day"] = today.date().isoformat()
+        live.submit_all(broker, orders, submit, lambda: live.record_attempt(state, today, save_state), date_changed)
     except Exception as e:
         log_event("error", where="run", error=repr(e))
         log_event("alert", message=f"run failed: {e!r}")
         raise
     finally:
-        save_state(state)
+        if live.may_save(state, locked):
+            save_state(state)
         log_event("run_end")
 
 
@@ -179,12 +197,15 @@ def main() -> None:
     if args.reset_kill_switch:
         live.LOG_DIR = LOG_DIR
         live.require_account(broker, live.TREND_ACCOUNT_ENV, live.ACCOUNT_ENV)
-        state = load_state()
-        ks = kill_switch_from_state(state)
-        ks.reset(broker.last_close_equity())
-        state["kill"] = kill_switch_to_state(ks)
-        save_state(state)
-        live.log_event("manual_reset", new_peak=ks.peak)
+        with live.only_run(STATE_FILE) as locked:
+            if not locked:
+                live.refuse_without_lock()
+            state = load_state()
+            ks = kill_switch_from_state(state)
+            ks.reset(broker.last_close_equity())
+            state["kill"] = kill_switch_to_state(ks)
+            save_state(state)
+            live.log_event("manual_reset", new_peak=ks.peak)
         return
     run(broker, submit=args.submit)
 

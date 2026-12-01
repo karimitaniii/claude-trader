@@ -9,9 +9,11 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import partial
 from typing import Protocol
 
 PAPER_URL_FRAGMENT = "paper-api.alpaca.markets"
+REQUEST_TIMEOUT_SECONDS = 20  # without one a hung call blocks the run, past the closing cutoff
 
 
 @dataclass(frozen=True)
@@ -19,7 +21,7 @@ class OrderRequest:
     symbol: str
     qty: int                 # whole shares, > 0
     side: str                # "buy" | "sell"
-    client_order_id: str     # deterministic, so a re-run on the same day cannot double-submit
+    client_order_id: str     # repeats within a day; the runners limit re-runs, Alpaca's handling of repeats is untested
 
 
 class Broker(Protocol):
@@ -44,10 +46,18 @@ class AlpacaPaperBroker:
         if not key or not secret:
             raise RuntimeError(f"set {key_env} and {secret_env} (paper account keys)")
         self._client = TradingClient(key, secret, paper=True)  # never change: paper only
-        url = getattr(self._client, "_base_url", "")
-        base = str(getattr(url, "value", url))
-        if PAPER_URL_FRAGMENT not in base:
-            raise RuntimeError(f"refusing to trade: client is not pointed at the paper endpoint ({base!r})")
+        self._order_client = TradingClient(key, secret, paper=True)  # sends orders only; paper only too
+        for client in (self._client, self._order_client):
+            url = getattr(client, "_base_url", "")
+            base = str(getattr(url, "value", url))
+            if PAPER_URL_FRAGMENT not in base:
+                raise RuntimeError(f"refusing to trade: client is not pointed at the paper endpoint ({base!r})")
+            # shortcut: alpaca-py takes neither setting as an argument, so both are set on private attributes;
+            # tests/test_broker.py checks them against the installed SDK, run it before upgrading.
+            client._session.request = partial(client._session.request, timeout=REQUEST_TIMEOUT_SECONDS)
+        # Never resend an order: after a 504 it may already be accepted, and a resend after a 429 skips the
+        # runner's date and cutoff checks.
+        self._order_client._retry_codes = []
 
     def account_number(self) -> str:
         return str(self._client.get_account().account_number)
@@ -70,7 +80,7 @@ class AlpacaPaperBroker:
             time_in_force=TimeInForce.CLS,  # fill at the closing auction, like the backtest
             client_order_id=order.client_order_id,
         )
-        return _order_dict(self._client.submit_order(req))
+        return _order_dict(self._order_client.submit_order(req))
 
     def can_submit_moc(self) -> tuple[bool, str]:
         """Market-on-close orders must arrive while the market is open, before the ~15:50 ET cutoff."""

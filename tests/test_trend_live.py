@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -407,3 +408,208 @@ def test_offline_run_leaves_the_real_state_and_logs_alone(monkeypatch, tmp_path)
     assert not real_logs.exists()
     assert (tmp_path / "state" / "offline_trend_state.json").exists()
     assert list((tmp_path / "logs" / "offline_trend").glob("*.jsonl"))
+
+
+def refusing(order):
+    raise RuntimeError("rejected")
+
+
+def test_no_second_order_the_same_day_after_a_refusal(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    b.submit_market_on_close = refusing
+    trend_live.run(b, submit=True, now=WHEN)
+    again = PaperSimBroker()
+    trend_live.run(again, submit=True, now=WHEN)
+    assert again.submitted == []
+    assert any(e["kind"] == "alert" and "already attempted today" in e["message"] for e in events())
+    next_day = PaperSimBroker()
+    trend_live.run(next_day, submit=True, now=datetime(2026, 11, 25, 12, 0, tzinfo=live.ET))
+    assert [(o.symbol, o.side) for o in next_day.submitted] == [("QQQ", "buy")]
+
+
+def test_the_attempt_is_on_disk_before_the_order_is_sent(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    seen = []
+    send = b.submit_market_on_close
+    b.submit_market_on_close = (
+        lambda o: seen.append(json.loads(trend_live.STATE_FILE.read_text()).get("last_submit_day")) or send(o))
+    trend_live.run(b, submit=True, now=WHEN)
+    assert seen == ["2026-11-24"]
+
+
+def test_a_dry_run_after_an_attempt_plans_nothing_and_does_not_alert(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    trend_live.run(b, submit=True, now=WHEN)
+    trend_live.run(b, submit=False, now=WHEN)
+    kinds = [e["kind"] for e in events()]
+    assert kinds[-2] == "no_orders" and "alert" not in kinds and "dry_run" not in kinds
+
+
+def test_an_earlier_attempt_does_not_block_a_liquidation(monkeypatch):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps({**KILLED, "last_submit_day": "2026-11-24"}))
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+
+
+def test_a_run_that_overlaps_another_is_refused(monkeypatch):
+    fake_bench(monkeypatch)
+    b = PaperSimBroker()
+    with live.only_run(trend_live.STATE_FILE), pytest.raises(SystemExit):
+        trend_live.run(b, submit=True, now=WHEN)
+    assert b.submitted == []
+    assert any(e["kind"] == "alert" and "another run" in e["message"] for e in events())
+
+
+def test_reset_is_refused_while_a_run_is_going(monkeypatch):
+    monkeypatch.delenv("ALPACA_TREND_API_KEY", raising=False)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    monkeypatch.setattr(trend_live, "AlpacaPaperBroker", lambda key, secret: PaperSimBroker(equity=70_000.0))
+    monkeypatch.setattr("sys.argv", ["trend_live.py", "--reset-kill-switch"])
+    with live.only_run(trend_live.STATE_FILE), pytest.raises(SystemExit):
+        trend_live.main()
+    assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED
+
+
+@pytest.mark.parametrize("submit", [True, False])
+def test_without_the_lock_a_healthy_account_sends_and_saves_nothing(monkeypatch, submit):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker()
+    with pytest.raises(SystemExit) as stopped:
+        trend_live.run(b, submit=submit, now=WHEN)
+    assert stopped.value.code == 1 and b.submitted == []
+    assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED
+    assert any(e["kind"] == "alert" and "without the lock" in e["message"] for e in events())
+
+
+def test_kill_liquidates_even_if_the_lock_file_cannot_be_opened(monkeypatch):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+    assert json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"] is True
+
+
+def test_reset_is_refused_without_the_lock(monkeypatch):
+    monkeypatch.delenv("ALPACA_TREND_API_KEY", raising=False)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    monkeypatch.setattr(trend_live, "AlpacaPaperBroker", lambda key, secret: PaperSimBroker(equity=70_000.0))
+    monkeypatch.setattr("sys.argv", ["trend_live.py", "--reset-kill-switch"])
+    with pytest.raises(SystemExit):
+        trend_live.main()
+    assert json.loads(trend_live.STATE_FILE.read_text()) == KILLED
+
+
+NEXT_DAY = datetime(2026, 11, 25, 12, 0, tzinfo=live.ET)
+
+
+def moving_clock(monkeypatch):
+    """trend_live.py's clock, standing at WHEN until a test sets `.moment`. It honours the time zone asked for; asked
+    without one, it is a machine far east of New York, so code using its own date or UTC gets a different day."""
+    class Clock(datetime):
+        moment = WHEN
+
+        @classmethod
+        def now(cls, tz=None):
+            if tz:
+                return cls.moment.astimezone(tz)
+            return cls.moment.astimezone(ZoneInfo("Pacific/Kiritimati")).replace(tzinfo=None)
+
+    monkeypatch.setattr(trend_live, "datetime", Clock)
+    return Clock
+
+
+def test_no_order_goes_once_the_new_york_date_changes(monkeypatch):
+    fake_bench(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    b = PaperSimBroker()
+    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")  # resumes the next day
+    trend_live.run(b, submit=True)
+    assert b.submitted == []
+    assert any(e["kind"] == "alert" and "date changed" in e["message"] for e in events())
+    assert json.loads(trend_live.STATE_FILE.read_text())["last_submit_day"] is None
+
+
+def test_a_later_time_the_same_new_york_day_still_sends(monkeypatch):
+    fake_bench(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    b = PaperSimBroker()
+    evening = WHEN.replace(hour=20)  # already the next day in UTC
+    b.can_submit_moc = lambda: (setattr(clock, "moment", evening) or True, "")
+    trend_live.run(b, submit=True)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "buy")]
+    assert json.loads(trend_live.STATE_FILE.read_text())["last_submit_day"] == "2026-11-24"
+
+
+def test_a_liquidation_still_goes_after_the_date_changes(monkeypatch):
+    fake_bench(monkeypatch)
+    clock = moving_clock(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")
+    trend_live.run(b, submit=True)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+
+
+def test_without_the_lock_a_later_run_that_day_sends_nothing(monkeypatch):
+    fake_bench(monkeypatch)
+    checked = {**KILLED, "last_kill_check": "2026-11-24"}  # an earlier run today already did the kill check
+    trend_live.STATE_FILE.write_text(json.dumps(checked))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker()
+    with pytest.raises(SystemExit):
+        trend_live.run(b, submit=True, now=WHEN)
+    assert b.submitted == []
+    assert json.loads(trend_live.STATE_FILE.read_text()) == checked
+
+
+def test_without_the_lock_the_submit_run_after_a_dry_run_still_liquidates(monkeypatch):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    trend_live.run(b, submit=False, now=WHEN)  # fires the kill switch and does today's kill check
+    assert b.submitted == []
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+
+
+def test_without_the_lock_the_kill_is_on_disk_before_the_sale(monkeypatch):
+    fake_bench(monkeypatch)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    trend_live.STATE_FILE.with_suffix(".lock").mkdir()
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    seen, send = [], b.submit_market_on_close
+    b.submit_market_on_close = (
+        lambda o: seen.append(json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"]) or send(o))
+    trend_live.run(b, submit=True, now=WHEN)
+    assert seen == [True]
+
+
+def test_reset_holds_the_lock_while_it_saves(monkeypatch):
+    monkeypatch.delenv("ALPACA_TREND_API_KEY", raising=False)
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    save, was_locked = trend_live.save_state, []
+
+    def save_while_another_tries_to_run(state):
+        try:
+            with live.only_run(trend_live.STATE_FILE):
+                was_locked.append(False)
+        except SystemExit:
+            was_locked.append(True)
+        save(state)
+
+    monkeypatch.setattr(trend_live, "save_state", save_while_another_tries_to_run)
+    monkeypatch.setattr(trend_live, "AlpacaPaperBroker", lambda key, secret: PaperSimBroker(equity=70_000.0))
+    monkeypatch.setattr("sys.argv", ["trend_live.py", "--reset-kill-switch"])
+    trend_live.main()
+    assert was_locked == [True]
