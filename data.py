@@ -68,6 +68,16 @@ def load_prices(tickers, start="2013-01-01", end=None, refresh=False, retries: i
     return close
 
 
+def load_raw_closes(tickers, start) -> pd.DataFrame:
+    """Closes as traded (no split or dividend adjustment), never cached: the reference price for a live fill."""
+    raw = yf.download(sorted(set(tickers)), start=start, auto_adjust=False, actions=True, progress=False)
+    if "Stock Splits" not in raw:  # every symbol failed: the caller reports the fills that have no close
+        return pd.DataFrame()
+    splits = raw["Stock Splits"].fillna(0).replace(0, 1)
+    later = splits[::-1].cumprod()[::-1].shift(-1, fill_value=1)  # Yahoo's close is split-adjusted: undo later splits
+    return finished_bars(raw["Close"] * later)
+
+
 def load_risk_free(start: str = "2013-01-01", end=None, refresh: bool = False) -> pd.Series:
     """Daily risk-free rate (decimal per trading day) from the 13-week T-bill yield.
 

@@ -171,7 +171,7 @@ Next:
 - Known small items, not fixed: `live.py` sizes on the previous close with up to 100% gross (a margin account makes
   an entry rejection unlikely); `report.py` "today's picks" ignores the live kill-switch state; `trend_live.py`
   redirects `live.LOG_DIR` while it runs; `analysis/earnings.py` skips names silently on download errors and never
-  refreshes its cache; `compare.py` shadow uses cached prices (live.py refreshes the same cache daily).
+  refreshes its cache; `compare.py`'s shadow checks its price download for fewer kinds of gap than `live.py`.
 - Open from the PR #19/#20 reviews: no order reconciliation; an `order_final` event is logged twice if only its alert
   write fails; missing keys or a failing `--reset-kill-switch` log no alert; a corrupt state file stops the run with
   no alert and no liquidation; the QQQ / stray-position guards exit with status 0; broker errors outside the account
