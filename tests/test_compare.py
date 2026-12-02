@@ -478,7 +478,20 @@ def test_orders_can_be_sent_only_inside_the_window(ts, can_act):
 @pytest.mark.parametrize("ts, can_act", [
     ("2026-12-01T15:30:00+00:00", True),   # 10:30 EST on the last day of closing orders: the old window still applies
     ("2026-12-01T14:29:00+00:00", False),  # 09:29 EST: before the old window
+    ("2026-12-01T14:30:00+00:00", True),   # 09:30 EST: the old window starts here
+    ("2026-12-01T20:44:00+00:00", True),   # 15:44 EST
+    ("2026-12-01T20:45:00+00:00", False),  # 15:45 EST: the old window ends here
     ("2026-12-02T15:30:00+00:00", False),  # 10:30 EST on the first day of day orders: the new window applies
 ])
 def test_runs_before_day_orders_keep_the_old_window(ts, can_act):
+    assert compare.can_send_orders(_run(ts)) is can_act
+
+
+@pytest.mark.parametrize("ts, can_act", [
+    ("2027-06-02T18:59:00+00:00", False),  # 14:59 EDT, after the change to day orders: summer follows New York time too
+    ("2027-06-02T19:00:00+00:00", True),   # 15:00 EDT
+    ("2027-06-02T19:44:00+00:00", True),   # 15:44 EDT
+    ("2027-06-02T19:45:00+00:00", False),  # 15:45 EDT
+])
+def test_the_day_order_window_follows_new_york_time_in_summer(ts, can_act):
     assert compare.can_send_orders(_run(ts)) is can_act

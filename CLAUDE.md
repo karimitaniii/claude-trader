@@ -111,7 +111,7 @@ Current files:
 Steps 1-5 done; step 6 started: both paper runners are set up on the user's Mac. First paper orders were sent on
 2026-12-01 (8 momentum buys as market-on-close orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
 expired at the close. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-431 tests pass.
+438 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).
