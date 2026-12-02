@@ -293,7 +293,8 @@ kinds are also printed to the terminal (stderr).
 Applies after any failed, cut-off, interrupted or unfilled order, and whenever a run that sent orders ended in an
 alert or error. A run stopped by hand or by a power cut may log no alert: a `pre_submit` or `planned_order` line on a
 `--submit` run with no `order_submitted` line for it means "check the dashboard". So does a `waiting_for_sells` line
-with no `sells_filled` or `sell(s) not filled` after it (the run was stopped during the wait: no buy was sent).
+with no `sells_filled` or `sell(s) not filled` after it. It does not show that no buy went out: the run may have been
+stopped during the wait, or only that line failed to be written (`could not write the log` on the terminal).
 
 1. **Do not run `--submit` again that day.** The runners refuse a second rebalance or trend batch once an order was
    attempted. They do not refuse a second liquidation, so there the rule is yours. Order IDs repeat within a day
