@@ -110,7 +110,8 @@ Current files:
 
 Steps 1-5 done; step 6 started: both paper runners are set up on the user's Mac. First paper orders were sent on
 2026-12-01 (8 momentum buys as market-on-close orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
-expired at the close. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
+expired at the close. On 2026-12-02 all 8 momentum buys, sent as DAY orders, filled in full.
+Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
 481 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
@@ -127,10 +128,13 @@ expired at the close. Repo: github.com/karimitaniii/claude-trader (public on pur
 - PR #31 (2026-12-02, merged): orders are now ordinary DAY market orders sent 60 to 15 minutes before
   the close (15:00-15:45 ET), not market-on-close. Kill-switch liquidations may go earlier but not later than 15
   minutes before the close. Fills happen up to an hour before the close, so `compare.py` fill slippage vs close is
-  the number to watch. Not yet tried on Alpaca paper; known gaps are listed in the PR.
-- 2026-12-02 dry runs from `main` (nothing sent): momentum plans 8 buys at 50% gross (the hardware cap first trims
-  hardware names from 50% to 35%, leaving 85% gross; QQQ below its 200d average then scales gross down to 50%): AMD 15, INTC 117, LITE 8, MRVL 47, MU 10,
-  SNDK 54, STX 3 (5 already held), WDC 15. Trend plans no orders (QQQ below trend, in cash). Both account checks passed.
+  the number to watch. First used on Alpaca paper 2026-12-02 (buys only: no sell or liquidation yet); known gaps
+  are listed in the PR.
+- 2026-12-02 paper run from `main` (`295c9af`): the user ran `live.py --submit` just after 15:00 ET; all 8 buys had
+  filled in full by 15:03 ET: AMD 15, INTC 117, LITE 8, MRVL 47, MU 10, SNDK 54, STX 3 (now 8), WDC 15. Target was
+  50% gross (the hardware cap trims hardware names from 50% to 35%, leaving 85% gross; QQQ below its 200d average
+  then scales gross down to 50%). December is recorded as rebalanced. Trend planned no orders (QQQ below trend, in
+  cash). Both account checks passed. Fill slippage vs that day's close has not been checked yet.
 - PR #33 (2026-12-02): kill-switch state, audit items 9 and 21, both runners: `--reset-kill-switch` is refused unless the switch
   has fired; a damaged state file alerts, exits 1 and is left as it is; a missing one, or one with no saved kill switch and no check date, alerts and the
   run goes on, `--submit` included (a check date with no kill switch counts as damaged). See `RUNBOOK.md`. Covered by tests only, not tried against Alpaca.
@@ -171,11 +175,12 @@ Working conventions (how this project has been run):
 - Before a new experiment follow the checklist at the top of `DECISIONS.md` and add it to the variants ledger.
 
 Next:
-- From `main`, run a fresh momentum dry run and, with the user's OK, `--submit` inside 15:00-15:35 ET (22:00-22:35
-  on the Mac's clock; the runner allows until 15:45, the extra 10 minutes are margin, see `RUNBOOK.md`) to send the 8 missing buys (sizes change daily: use the day's dry run, not a list here).
-  `state/live_state.json` had `last_rebalance_month` cleared by hand (backup `state/live_state.json.bak-2026-12-01`)
-  so this batch can go out. Check the fills afterwards and report anything unfilled. After that run both runners
-  daily and `python compare.py` weekly. Procedure: `RUNBOOK.md`.
+- Each trading day dry run both runners inside 15:00-15:35 ET (22:00-22:35 on the Mac's clock; see `RUNBOOK.md`);
+  `--submit` only when a dry run plans orders and the user chooses to (the user runs it). Run
+  `python compare.py --strategy both` from 2026-12-03 (the 12-02 fills need that day's close), then weekly.
+- Before the January rebalance: `AUDIT-OPEN.md` item 48 (an accepted sell that does not fill does not stop the
+  buys; being worked on in a separate session since 2026-12-02) and item 29 (stale index membership: refresh after
+  the December reconstitution).
 - Agent sessions: the guard hook allows `source ~/.alpaca_paper_env && ...` but blocks it inside `zsh -c '...'`.
 - Done (PR #9): `RUNBOOK.md`; parameter plateau check (`analysis/param_plateau.py`). Result: 252/21/8 = 0.70,
   neighbours 0.67-0.74, rule says PLATEAU; lookback matters more than top_n (63 row 0.88-0.96).
