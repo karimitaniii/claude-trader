@@ -128,8 +128,8 @@ expired at the close. Repo: github.com/karimitaniii/claude-trader (public on pur
   the close (15:00-15:45 ET), not market-on-close. Kill-switch liquidations may go earlier but not later than 15
   minutes before the close. Fills happen up to an hour before the close, so `compare.py` fill slippage vs close is
   the number to watch. Not yet tried on Alpaca paper; known gaps are listed in the PR.
-- 2026-12-02 dry runs from `main` (nothing sent): momentum plans 8 buys at 50% gross (QQQ below its 200d average
-  halves the 85% gross; the hardware cap trims hardware names to 35%): AMD 15, INTC 117, LITE 8, MRVL 47, MU 10,
+- 2026-12-02 dry runs from `main` (nothing sent): momentum plans 8 buys at 50% gross (the hardware cap first trims
+  hardware names from 50% to 35%, leaving 85% gross; QQQ below its 200d average then scales gross down to 50%): AMD 15, INTC 117, LITE 8, MRVL 47, MU 10,
   SNDK 54, STX 3 (5 already held), WDC 15. Trend plans no orders (QQQ below trend, in cash). Both account checks passed.
 
 Key results (costs on, PIT universe, 2014-02-03..2026-11-25, final closes, recomputed 2026-11-26; numbers and
