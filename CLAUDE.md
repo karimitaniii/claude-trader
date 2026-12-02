@@ -111,7 +111,7 @@ Current files:
 Steps 1-5 done; step 6 started: both paper runners are set up on the user's Mac. First paper orders were sent on
 2026-12-01 (8 momentum buys as market-on-close orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
 expired at the close. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-441 tests pass.
+471 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).
@@ -131,6 +131,9 @@ expired at the close. Repo: github.com/karimitaniii/claude-trader (public on pur
 - 2026-12-02 dry runs from `main` (nothing sent): momentum plans 8 buys at 50% gross (the hardware cap first trims
   hardware names from 50% to 35%, leaving 85% gross; QQQ below its 200d average then scales gross down to 50%): AMD 15, INTC 117, LITE 8, MRVL 47, MU 10,
   SNDK 54, STX 3 (5 already held), WDC 15. Trend plans no orders (QQQ below trend, in cash). Both account checks passed.
+- Kill-switch state (2026-12-02, audit items 9 and 21), both runners: `--reset-kill-switch` is refused unless the switch
+  has fired; a damaged state file alerts, exits 1 and is left as it is; a missing one alerts and the run goes on,
+  `--submit` included. See `RUNBOOK.md`. Covered by tests only, not tried against Alpaca.
 
 Key results (costs on, PIT universe, 2014-02-03..2026-11-25, final closes, recomputed 2026-11-26; numbers and
 reasoning in `DECISIONS.md`):
@@ -183,9 +186,10 @@ Next:
   redirects `live.LOG_DIR` while it runs; `analysis/earnings.py` skips names silently on download errors and never
   refreshes its cache; `compare.py`'s shadow checks its price download for fewer kinds of gap than `live.py`.
 - Open from the PR #19/#20 reviews: no order reconciliation; an `order_final` event is logged twice if only its alert
-  write fails; missing keys or a failing `--reset-kill-switch` log no alert; a corrupt state file stops the run with
-  no alert and no liquidation; the QQQ / stray-position guards exit with status 0; broker errors outside the account
-  check are logged in full and could contain account details. The rest of `AUDIT-OPEN.md` is also open.
+  write fails; missing keys, or a `--reset-kill-switch` that fails on a broker or save error, log no alert; a damaged
+  state file stops the run with an alert but no liquidation; the QQQ / stray-position guards exit with status 0; broker
+  errors outside the account check are logged in full and could contain account details. The rest of `AUDIT-OPEN.md` is
+  also open.
 - Open from PR #21: the history abort has no override; a day missing from both downloads goes undetected.
 - Open question: Step 7 (LLM layer) only after weeks to months of paper results. Idea for then: free SEC EDGAR
   8-K / 10-Q feeds as data inputs, with LLM outputs logged live to avoid training-data look-ahead.

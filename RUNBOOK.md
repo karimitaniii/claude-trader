@@ -27,7 +27,8 @@ or commit them. `--offline` needs no number.
 
 The check cannot catch both the keys and the numbers being swapped together. If you replace a paper account (it
 gets a new number), update its line and delete that strategy's state file (`state/live_state.json` or
-`state/trend_state.json`): the old kill peak and records belong to the old account.
+`state/trend_state.json`): the old kill peak and records belong to the old account. The next run alerts
+`no state file` once, which is expected then.
 
 ## Daily steps (each trading day, before the cutoff)
 
@@ -136,7 +137,7 @@ kinds are also printed to the terminal (stderr).
 | `manual_reset` | the kill switch was re-armed by a person | record why in the notes |
 | `error` | an exception, with `where` naming the step | see "Errors" |
 | `alert` | a human needs to look: kill switch, stale data, failed or unfilled order, cutoff missed | see below |
-| `run_end` | run finished (logged even after an error; a wrong-account or "another run" refusal logs only its `alert`) | none |
+| `run_end` | run finished (logged even after an error; a wrong-account, "another run", damaged state file or refused reset logs only its `alert`) | none |
 
 ## Alerts and errors
 
@@ -144,6 +145,30 @@ kinds are also printed to the terminal (stderr).
   the same day as the stock prices, or lacks 200 days up to and including the month-end signal day. No new rebalance or trend order is sent. While killed, a `--submit` run tries the
   liquidation before this check (it can fail or be cut off; a dry run sends nothing). Re-run the dry run later; do not work around it. If this run sent any order, do not `--submit` again
   today (see "Failed or unfilled orders").
+- **`no state file <name>: starting fresh. ...`**: normal on a strategy's first run, after you deleted the file for a
+  new paper account, and on a first `--offline` run. The run **goes on**, a `--submit` one included. Once it gets as
+  far as the kill check it saves a new file (peak at the last close's equity, not killed, no month or day record), and
+  the alert stops. Anywhere else, stop and do not `--submit`: check you are in the right folder, put the old file back
+  (if it is gone, rebuild it as below, over any new one), and dry run again. With `--reset-kill-switch` nothing is
+  saved: you are probably in the wrong folder.
+- **`damaged state file <name> (...)`**: the file is there but cannot be read or lacks what the runner needs. The
+  runner exits (status 1) and leaves the file alone: no kill-switch check, reset or orders, so a killed account is
+  **not** being liquidated. If the type in brackets is `PermissionError` or another `OSError`, fix access and run
+  again; do not edit the file. Otherwise:
+  1. Check the dashboard now. If this strategy's logs show a `KILL SWITCH` alert since the last `manual_reset`, sell
+     everything by hand, however far equity has recovered. Also sell if the account is 25% or more below its peak:
+     the file's `peak` if you can still read it, else the highest equity in the dashboard's history since the last
+     reset (the logs can miss the peak day).
+  2. Keep a copy, then repair the file. It needs `logged_orders` (a list) and `kill`. If you sold for either reason,
+     write `"kill": {"peak": <that peak>, "killed": true, "days_killed": 0}` and re-arm with `--reset-kill-switch`
+     after review. Otherwise keep that peak with `"killed": false`; `"kill": null` forgets it.
+  3. Keep `last_rebalance_month` (momentum, `"YYYY-MM"`) and `last_submit_day` (`"YYYY-MM-DD"`) as they were: without
+     them a second batch can be sent. If you cannot read them and orders went out, enter this month and today.
+
+  Do not just delete the file: that forgets the peak, any kill, and the month and day records.
+- **`nothing reset: the kill switch has not fired`**: `--reset-kill-switch` was refused (status 1) and nothing
+  changed. Check that you meant this strategy and are in the right folder. After a `could not save the kill state`
+  alert the kill may not be in the file.
 - **`wrong-account guard: ...`**: the runner exits (status 1) before reading state: no kill-switch check, reset or
   orders. The message says why: a number variable is unset, both hold the same number, the loaded keys belong to a
   different account, or the account could not be read (`cannot verify (<error type>)`: check the connection, and check
@@ -275,8 +300,8 @@ python live.py --reset-kill-switch
 python trend_live.py --reset-kill-switch
 ```
 
-  The reset sets the new peak at previous-close equity and logs `manual_reset`. Run it only when the switch has
-  fired, the account is flat with no open orders, and not on the day of a liquidation: otherwise the next `--submit`
+  The reset sets the new peak at previous-close equity and logs `manual_reset`. It is refused unless the switch has
+  fired. Run it only when the account is flat with no open orders, and not on the day of a liquidation: otherwise the next `--submit`
   can send a second sell for shares already being sold. It does not clear the momentum month record: if this month was already rebalanced, momentum stays in cash
   until next month.
 

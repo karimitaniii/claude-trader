@@ -6,10 +6,11 @@ minutes before the close):
     python live.py              # dry run against the paper account: plan + log, submit nothing
     python live.py --submit     # submit day market orders to the paper account
     python live.py --offline    # dry run with no broker at all ($100k simulated account)
-    python live.py --reset-kill-switch   # after reviewing a kill event: re-arm at current equity
+    python live.py --reset-kill-switch   # only after a kill, once reviewed: re-arm at previous-close equity
 
 Each run:
-  0. exits unless the broker's account number equals ALPACA_ACCOUNT_NUMBER (also for --reset-kill-switch),
+  0. exits unless the broker's account number equals ALPACA_ACCOUNT_NUMBER (also for --reset-kill-switch), and
+     then if the state file is damaged (a missing one only alerts),
   1. aborts if the account holds QQQ (probably the trend account),
   2. updates the drawdown kill switch with last close equity (once per day); if killed, alerts and
      liquidates (with --submit) before touching any other data, and stays in cash until a manual reset,
@@ -149,6 +150,35 @@ def kill_switch_from_state(state: dict) -> KillSwitch:
 
 def kill_switch_to_state(ks: KillSwitch) -> dict:
     return {"peak": ks.peak, "killed": ks.killed, "days_killed": ks.days_killed}
+
+
+def read_state(path: Path, load: Callable[[], dict]) -> dict:
+    """`load()`, checked. A missing file only warns (normal on a first run). A damaged one exits and is left alone:
+    going on without it would forget the kill switch's peak and any kill."""
+    try:
+        if not path.exists():
+            log_event("alert", message=f"no state file {path.name}: starting fresh. Normal only on a first run; if this "
+                      "account has traded, its kill-switch peak and any kill are forgotten (see RUNBOOK.md)")
+        state = load()
+        kill, logged = state["kill"], state["logged_orders"]
+        if not (isinstance(logged, list) and (kill is None or (
+                math.isfinite(kill["peak"]) and isinstance(kill["killed"], bool)
+                and isinstance(kill["days_killed"], int)
+                and bool not in (type(kill["peak"]), type(kill["days_killed"]))))):  # bool passes as a number
+            raise ValueError("a value of the wrong type")
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as e:
+        log_event("alert", message=f"damaged state file {path.name} ({type(e).__name__}: {e}). Nothing done: no "
+                  "kill-switch check, reset or orders, so a killed account is NOT being liquidated. Check the "
+                  "dashboard now (see RUNBOOK.md)")
+        raise SystemExit(1)
+    return state
+
+
+def refuse_unless_killed(ks: KillSwitch) -> None:
+    """A reset restarts the peak at the last close, so on a switch that has not fired it only delays the stop."""
+    if not ks.killed:
+        log_event("alert", message="nothing reset: the kill switch has not fired (see RUNBOOK.md)")
+        raise SystemExit(1)
 
 
 # ---------- the run ----------
@@ -358,7 +388,7 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
 
 def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool,
               date_changed: Callable[[], bool]) -> None:
-    state = load_state()
+    state = read_state(STATE_FILE, load_state)
     log_event("run_start", mode="submit" if submit else "dry_run", broker=type(broker).__name__, params=PARAMS,
               limits=asdict(LIMITS))
     try:
@@ -466,7 +496,8 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
         log_event("alert", message=f"run failed: {e!r}")
         raise
     finally:
-        if may_save(state, locked):
+        # No kill check yet: saving would only turn a missing file into a blank one and silence its alert.
+        if may_save(state, locked) and state["kill"] is not None:
             save_state(state)
         log_event("run_end")
 
@@ -489,8 +520,9 @@ def main() -> None:
         with only_run(STATE_FILE) as locked:
             if not locked:
                 refuse_without_lock()
-            state = load_state()
+            state = read_state(STATE_FILE, load_state)
             ks = kill_switch_from_state(state)
+            refuse_unless_killed(ks)
             ks.reset(broker.last_close_equity())
             state["kill"] = kill_switch_to_state(ks)
             save_state(state)

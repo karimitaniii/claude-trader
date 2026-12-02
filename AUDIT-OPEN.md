@@ -60,7 +60,6 @@ less likely case, or wrong numbers. **Low** = small or unlikely. No open item ra
 | 2 | `--submit` downloads and plans again, then sends with no confirmation, so it can differ from the reviewed dry run (CC missed 2, CX). Printing and the runbook warning exist; nothing binds the two plans | `live.py:290-292, 350-354`, `trend_live.py:125, 148-153`, `RUNBOOK.md:62-64` | C | Medium | Yes |
 | 3 | A month counts as rebalanced when orders are accepted; later rejected or expired orders are not retried (A2). Manual recovery is documented. Decided 2026-12-01: no automatic retry | `live.py:354-355`, `RUNBOOK.md:223-225` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
 | 8 | An empty broker calendar passes the freshness check, and a month-end row missing from both the stock and QQQ downloads silently moves the signal day earlier (A31, CX). A day missing from only one download now aborts (#21) | `live.py:183-189, 192-203, 317, 322-330`, `broker.py:90` | R: with 10-30 missing from both, signal day became 10-29, no alert | Low | Yes |
-| 9 | A missing state file silently starts un-killed with no month recorded; a corrupt one stops the run with nothing logged (A12). Saving is now atomic (fixed part). A state file that is valid JSON but lacks a key (for example `{}`) also stops the run, with a `KeyError` | `live.py:101-104, 261`, `trend_live.py:65-68, 95` | R: both | Medium | Yes, if `state/` is touched |
 | 10 | Momentum sizes on the previous close at up to 100% gross, no cash buffer (VS). Already listed as a known item | `live.py:81, 350` | C | Low | Yes, if exposure is near 100% |
 
 Manual checks for 12-01 that need no code (CC, CX): dry run on 12-01 and review the picks (a dry run dated 11-30 or
@@ -83,11 +82,10 @@ for those too.
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
 | 20 | Tests miss research and report wiring (A5; the live-runner part is fixed). Surviving bugs: backtest costs zero, `call_seq` removed, walk-forward look-ahead and picks-worst, the start equity of both shadows, the report taking its start from the last trade, dead names kept, risk variants ignoring the risk layer. Not tried again: the kill switch updating on every run (harmless under the hard stop) | `backtest.py`, `walkforward.py`, `compare.py`, `universe.py` | R: all nine survived on 12-01 | Medium | No |
-| 21 | Kill-switch reset works when nothing was killed and lowers the peak (A11). The runbook says only reset after a kill; the code does not enforce it | `live.py:378-385`, `trend_live.py:179-188`, `risk.py:127-129` | R | Medium | No |
 | 22 | The high-water mark only sees days the runner ran; no alert after a gap (A25). `RUNBOOK.md:233` now says to run daily | `live.py:271-275`, `trend_live.py:107-110` | C | Medium | No |
 | 23 | State is not tied to an account (A28, A12). The account guard stops swapped keys; swapping keys and numbers together, or replacing an account without deleting state, still applies the old peak and kill flag. Documented in `RUNBOOK.md:28-30` | `live.py:101-104`, `trend_live.py:65-68` | C | Low | No |
 | 24 | A stray position makes the trend runner return before the kill check (A6, remaining part). `CX`: blindly liquidating a possibly wrong account is not the fix; it does alert | `trend_live.py:101-104` | R | Low | No |
-| 25 | Aborted runs exit with status 0 (A17). Status 1 comes only from uncaught errors, the wrong-account refusal and the lock refusals (item 44) | `live.py:268, 296, 301, 316, 320, 325, 330, 335, 337, 341, 349`, `trend_live.py:104, 129, 133, 147` | R | Low | No |
+| 25 | Aborted runs exit with status 0 (A17). Status 1 comes only from uncaught errors, the wrong-account refusal, the lock refusals (item 44), a damaged state file and a refused reset | `live.py:268, 296, 301, 316, 320, 325, 330, 335, 337, 341, 349`, `trend_live.py:104, 129, 133, 147` | R | Low | No |
 | 26 | Liquidation skips shorts and rounds a fractional holding up (A18) | `live.py:86, 92-96` | R | Low | No |
 | 27 | Equity 0 on the first run fires the kill switch (A20). Unfunded account only | `risk.py:121-122` | R | Low | No |
 | 28 | Any `side` other than `buy` becomes a sell; a mistyped risk group caps nothing (A27). Current callers are correct | `broker.py:69`, `risk.py:84-89` | R (group), C (side) | Low | No |
@@ -145,7 +143,6 @@ All Low, none changes behaviour. Only `RUNBOOK.md` rows are worth reading before
 | `RUNBOOK.md:120` | `signal` only on rebalance days | the trend runner logs it on normal days |
 | `RUNBOOK.md:101-102` | 15:35 is in both runner headers | not in `trend_live.py` |
 | `RUNBOOK.md` and `CLAUDE.md` known items | earnings errors skip names silently | exceptions are printed; only empty replies are silent (CX) |
-| `live.py:8` | reset re-arms at current equity | previous-close equity |
 | `trend_live.py:3` | holds 100% QQQ | 98% target (lines 15-16 say so) |
 | `risk.py:104` | kill switch has cooldown and trend re-arm | default is a manual-reset hard stop |
 | `broker.py:5` | keys `ALPACA_API_KEY/SECRET_KEY` | also the `ALPACA_TREND_*` pair |
@@ -165,6 +162,9 @@ PR #19 is `d1cb924`, PR #20 is `617ad82`, PR #21 is `bba8ae6`, PR #22 is `d5cec0
 
 | Finding | Fix | Fixed by | Check |
 |---|---|---|---|
+| Item 9: a missing state file started fresh silently; a damaged one stopped the run with nothing logged | a damaged or unreadable file logs an alert and exits 1, left as it is (no kill check, liquidation, reset or orders). A missing one alerts and the run goes on, `--submit` included; a run that aborts before the kill check saves no blank file in its place. Values are checked for type, not for sense (a wrong but numeric peak passes) | items 9 and 21 change | tests |
+| Item 21: a reset worked when nothing was killed and lowered the peak | `--reset-kill-switch` is refused (exit 1, alert) unless the saved switch has fired | items 9 and 21 change | tests |
+| Docs: `live.py` header said a reset re-arms at current equity | says previous-close equity | items 9 and 21 change | C |
 | Item 20 (live part): tests now fail if the live runner drops the sell-off rule or a cap, reads the trend from the wrong day, ignores membership, changes its parameters (skip included), sizes from the raw targets, picks the weakest names, lets semi equipment out of the semis cap, or moves either runner's 25% kill threshold; if either runner uses another average than 200 days, loads cached data or writes real state or logs in an `--offline` run; if the momentum runner loads another universe; or if the trend runner sizes on an old price, an unfinished price or the average | `tests/test_live.py`, `tests/test_trend_live.py`, `tests/test_signals.py`, `tests/test_universe.py`; no production code changed | #28 | tests, R |
 | Item 4: after a refused order, any later `--submit` re-sized the portfolio | neither runner sends a second rebalance or trend batch the day one was attempted. A retry on a later day still plans from the current positions, so it can include small resizing orders (kept, documented in the runbook) | branch `fix/submit-safety` | tests |
 | Item 5: a killed run recorded nothing about accepted orders | the day is saved before the first order is sent; if it cannot be saved, nothing is sent | branch `fix/submit-safety` | tests |
