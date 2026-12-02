@@ -11,6 +11,9 @@ from alpaca.trading.enums import OrderSide, OrderStatus, QueryOrderStatus, TimeI
 from broker import AlpacaPaperBroker, OrderRequest
 
 
+ORDER_ID = "6f1c2b9e-3d4a-4c55-9a77-0e1f2a3b4c5d"  # made up; Alpaca order ids are UUIDs
+
+
 class FakeClient:
     def __init__(self, minutes_left=60.0, is_open=True, url=BaseURL.TRADING_PAPER):
         self.minutes_left, self.is_open, self._base_url, self.sent = minutes_left, is_open, url, []
@@ -111,8 +114,8 @@ def test_reads_positions_and_all_orders(monkeypatch):
 
 
 def test_reads_one_order_by_id(monkeypatch):
-    order = adapter(monkeypatch, FakeClient()).order("abc")
-    assert (order["id"], order["status"], order["filled_qty"]) == ("abc", "partially_filled", 3.0)
+    order = adapter(monkeypatch, FakeClient()).order(ORDER_ID)
+    assert (order["id"], order["status"], order["filled_qty"]) == (ORDER_ID, "partially_filled", 3.0)
 
 
 def test_reads_the_account_number(monkeypatch):
@@ -155,7 +158,8 @@ def test_reads_are_still_retried_after_a_gateway_timeout(monkeypatch):
     assert [method for method, _ in calls] == ["GET"] * 4
 
 
-@pytest.mark.parametrize("call", [lambda b: b.submit_market_order(ORDER), lambda b: b.positions()])
+@pytest.mark.parametrize("call", [lambda b: b.submit_market_order(ORDER), lambda b: b.positions(),
+                                  lambda b: b.order(ORDER_ID)])  # the real SDK takes only a UUID
 def test_every_request_has_a_timeout(monkeypatch, call):
     broker, calls = sdk_adapter(monkeypatch, 403)
     with pytest.raises(APIError):

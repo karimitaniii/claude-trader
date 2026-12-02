@@ -58,7 +58,7 @@ less likely case, or wrong numbers. **Low** = small or unlikely. No open item ra
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
 | 2 | `--submit` downloads and plans again, then sends with no confirmation, so it can differ from the reviewed dry run (CC missed 2, CX). Printing and the runbook warning exist; nothing binds the two plans | `live.py:290-292, 350-354`, `trend_live.py:125, 148-153`, `RUNBOOK.md:62-64` | C | Medium | Yes |
-| 3 | A month counts as rebalanced when orders are accepted (since item 48's fix: and every sell has filled); later rejected or expired orders are not retried (A2). Manual recovery is documented. Decided 2026-12-01: no automatic retry | `live.py:354-355`, `RUNBOOK.md:223-225` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
+| 3 | A month counts as rebalanced when orders are accepted (since item 48's fix: and every sell has filled); later rejected or expired orders are not retried (A2). Manual recovery is documented. Decided 2026-12-01: no automatic retry | `live.py:572-573`, `RUNBOOK.md:313-315` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
 | 8 | An empty broker calendar passes the freshness check, and a month-end row missing from both the stock and QQQ downloads silently moves the signal day earlier (A31, CX). A day missing from only one download now aborts (#21) | `live.py:183-189, 192-203, 317, 322-330`, `broker.py:90` | R: with 10-30 missing from both, signal day became 10-29, no alert | Low | Yes |
 | 10 | Momentum sizes on the previous close at up to 100% gross, no cash buffer (VS). Already listed as a known item | `live.py:81, 350` | C | Low | Yes, if exposure is near 100% |
 

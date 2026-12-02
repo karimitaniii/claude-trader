@@ -335,15 +335,20 @@ def history_is_incomplete(index: pd.DatetimeIndex, eligible: pd.DataFrame, signa
 
 
 def unfilled_sells(broker: Broker, sells: list[dict]) -> list[str]:
-    """Wait about SELL_FILL_WAIT_SECONDS (longer if lookups are slow) for the accepted `sells` (submit replies) to
-    fill. Returns what was not seen to fill, empty when all did. Gives up at once on a sell that has ended unfilled; a
-    failed lookup is retried until the limit. Nothing is cancelled."""
+    """Wait about SELL_FILL_WAIT_SECONDS for the accepted `sells` (submit replies) to fill. Returns what was not seen
+    to fill, empty when all did. Gives up at once on a sell that has ended unfilled; a failed lookup is retried until
+    the limit. No lookup starts after a dead sell, or more than one poll past the limit, so slow answers can leave a
+    sell never reached: it is returned as "not looked up" even if it has filled. Nothing is cancelled."""
     waiting = {s["id"]: (s["symbol"], "not looked up") for s in sells}
     deadline = time.monotonic() + SELL_FILL_WAIT_SECONDS
     logged: set[str] = set()
     while True:
         ended = False
         for order_id, (symbol, _) in list(waiting.items()):
+            # per lookup, as a slow one takes up to a request timeout; one poll of grace, as the look after the last
+            # pause lands just past the limit
+            if ended or time.monotonic() >= deadline + SELL_POLL_SECONDS:
+                break
             try:
                 o = broker.order(order_id)
             except Exception as e:  # unknown is not filled
@@ -356,7 +361,7 @@ def unfilled_sells(broker: Broker, sells: list[dict]) -> list[str]:
                 del waiting[order_id]
             else:
                 waiting[order_id] = (symbol, f"{o['status']} ({o.get('filled_qty', 0):g} filled)")
-                ended = ended or o["status"] in FINAL_STATUSES
+                ended = o["status"] in FINAL_STATUSES
         if not waiting or ended or time.monotonic() >= deadline:
             return [f"{symbol} {state}" for symbol, state in waiting.values()]
         time.sleep(SELL_POLL_SECONDS)

@@ -73,10 +73,11 @@ python trend_live.py
    that day (kill-switch liquidations are not limited this way).
 
    **A momentum rebalance with sells pauses after sending them** (`waiting_for_sells`) until Alpaca shows every one
-   `filled`, for about 2 minutes (longer if Alpaca answers slowly), then sends the buys (`sells_filled`). Do not stop it. If a sell has not
-   filled, no buy goes out and the month is not recorded (see the `sell(s) not filled` alert). The cutoff is checked
-   again before each buy, so do not start a run with sells in its last minutes. The 2 minutes is a judgement: how fast
-   Alpaca paper fills a day sell has not been measured, and the wait has not run against Alpaca yet.
+   `filled`, for about 2 minutes (a lookup already under way can run a little past that), then sends the buys
+   (`sells_filled`). Do not stop it. If a sell is not seen to fill, no buy goes out and the month is not recorded (see
+   the `sell(s) not filled` alert). The cutoff is checked again before each buy, so do not start a run with sells in
+   its last minutes. The 2 minutes is a judgement: how fast Alpaca paper fills a day sell has not been measured, and
+   the wait has not run against Alpaca yet.
 
 ```bash
 python live.py --submit
@@ -248,12 +249,14 @@ kinds are also printed to the terminal (stderr).
   that position in the dashboard first: the buys stay unsent as long as the sell fails.
 - **`sell(s) not filled: <ticker> <status> (...); not sending the N buy order(s), ...`** (momentum): Alpaca accepted
   the sells, but the ones listed were not seen to fill: still working after about 2 minutes, ended unfilled
-  (`rejected`, `expired`, `canceled`: the wait stops at once), or they could not be looked up (`lookup failed`). No buy
-  is sent and the month is not recorded, so a later run plans again. N is 0 when the rebalance was sells only. Nothing
-  is cancelled: a sell still working can fill after the run ends, so check the dashboard, then see "Failed or unfilled
-  orders". A sell that has ended unfilled stops the wait for all of them, so others listed as `accepted` were given
-  no time and may well fill. A failed lookup also logs an `error` with `where=order_lookup`, once per order, even when a
-  retry works. If the same sell keeps failing, settle that position in the dashboard first.
+  (`rejected`, `expired`, `canceled`: the wait stops at once), or they could not be looked up (`lookup failed`). No
+  buy is sent and the month is not recorded, so a later run plans again. N is 0 when the rebalance was sells only.
+  Nothing is cancelled: a sell still working can fill after the run ends, so check the dashboard, then see "Failed or
+  unfilled orders". A sell that has ended unfilled stops the wait for all of them, so others listed as `accepted` or
+  `not looked up` were given no time and may well fill or have filled. `not looked up` also appears when Alpaca
+  answered so slowly that the time ran out before that sell's turn: it says nothing about the order. A failed lookup
+  also logs an `error` with `where=order_lookup`, once per order, even when a retry works. If the same sell keeps
+  failing, settle that position in the dashboard first.
 - **`wait for sells interrupted (<what>): N buy order(s) not sent, ...`** (momentum): the run was stopped (Ctrl-C) or
   hit an error while waiting for sells to fill. Nothing was cancelled. Check the dashboard, then see "Failed or
   unfilled orders".
@@ -304,9 +307,9 @@ with no `sells_filled` or `sell(s) not filled` after it (the run was stopped dur
    orders, then `--submit`. The two momentum cases below are for a retry within the same month.
    - **Momentum, a submission failed or was cut off:** the month is not recorded, so the dry run plans again from the
      current positions. It may also contain small resizing orders. Review, then `--submit`.
-   - **Momentum, a sell was not seen to fill (`sell(s) not filled`):** the month is not recorded. Once no earlier
-     order is open, dry run: it plans from the current positions, so sells that did fill are not repeated and the
-     missing buys appear. Review, then `--submit`.
+   - **Momentum, a sell was not seen to fill (`sell(s) not filled`):** the month is not recorded. On a later trading
+     day (a second batch the same day is refused), once no earlier order is open, dry run: it plans from the current
+     positions, so sells that did fill are not repeated and the missing buys appear. Review, then `--submit`.
    - **Momentum, the sells filled and all orders were accepted but some buys ended unfilled:** the month is recorded and nothing is retried. To retry,
      set `"last_rebalance_month"` to `null` in `state/live_state.json`, dry run, review (the whole portfolio is
      recalculated from the same month-end signal), then `--submit`. Or leave it until next month.

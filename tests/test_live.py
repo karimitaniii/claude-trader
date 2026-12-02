@@ -1258,6 +1258,48 @@ def test_a_dead_sell_ahead_of_a_pending_one_ends_the_wait_at_once(timer):
     assert timer.now == 0
 
 
+def looking_up(timer, status, lookup_seconds=0.0, sells=8):
+    """A broker whose lookups all answer `status` and take `lookup_seconds`; returns it, the sell orders and the
+    time each lookup started."""
+    b = PaperSimBroker()
+    look, started = b.order, []
+
+    def order(order_id):
+        started.append(timer.now)
+        timer.now += lookup_seconds
+        return {**look(order_id), "status": status}
+
+    b.order = order
+    return b, [broker.OrderRequest(f"S{i}", 1, "sell", f"tm-s{i}-sell") for i in range(sells)], started
+
+
+def test_no_sell_is_looked_up_after_a_dead_one(timer):
+    b, sells, started = looking_up(timer, "rejected")
+    live.submit_all(b, sells, True, wait_for_sells=True)
+    assert len(started) == 1
+
+
+def test_slow_lookups_do_not_run_past_the_wait_limit(timer):
+    b, sells, started = looking_up(timer, "accepted", lookup_seconds=20)  # 20 s is the request timeout
+    assert live.submit_all(b, [*sells, BUY], True, wait_for_sells=True) is False
+    assert max(started) < live.SELL_FILL_WAIT_SECONDS + live.SELL_POLL_SECONDS
+    assert any("S7 not looked up" in m for m in alerts())  # said as unknown, not as unfilled at the broker
+    assert b.submitted == sells
+
+
+def test_a_sell_that_fills_during_the_last_pause_is_seen(timer):
+    def oversleep(seconds):  # a real sleep returns a little late, so the last look lands just past the limit
+        timer.now += seconds + 0.1
+
+    timer.sleep = oversleep
+    b = PaperSimBroker()
+    look = b.order
+    b.order = lambda order_id: {**look(order_id),
+                                "status": "filled" if timer.now >= live.SELL_FILL_WAIT_SECONDS else "accepted"}
+    assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is True
+    assert b.submitted == [SELL, BUY]
+
+
 def test_sells_only_with_a_refused_sell_is_not_done_even_if_the_others_fill(timer):
     b = PaperSimBroker()
     send = b.submit_market_order
@@ -1315,6 +1357,13 @@ def test_the_cutoff_is_checked_after_the_wait_not_before_it(timer):
     b = filling("accepted", "filled")
     b.can_submit_order = lambda allow_early=False: (timer.now == 0, "only 14 min to close")
     assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is False
+    assert b.submitted == [SELL]
+
+
+def test_the_date_is_checked_after_the_wait_not_before_it(timer):
+    b = filling("accepted", "filled")
+    new_day = lambda: timer.now > 0  # New York reaches the next day while the run waits
+    assert live.submit_all(b, [SELL, BUY], True, date_changed=new_day, wait_for_sells=True) is False
     assert b.submitted == [SELL]
 
 
