@@ -25,8 +25,9 @@ Current files:
 - `live.py`      daily runner: fills -> fresh prices (today's partial bar dropped) -> kill switch ->
                  monthly targets from previous month-end close -> risk layer -> whole-share orders.
                  Dry run by default; `--submit` sends to paper: one rebalance batch a day at most (both runners;
-                 liquidations excepted), no buys after a failed sell, nothing after the New York date changes
-                 mid-run. One run per strategy at a time (file lock).
+                 liquidations excepted), no buys after a failed sell, a momentum rebalance's buys only after every sell
+                 has filled (waits about 2 minutes, else none are sent and the month stays open), nothing after the New
+                 York date changes mid-run. One run per strategy at a time (file lock).
                  Logs: `logs/YYYY-MM-DD.jsonl`,
                  state: `state/live_state.json` (`--offline` uses separate files). Exits unless the broker's
                  account number equals `ALPACA_ACCOUNT_NUMBER` (reset included)
@@ -112,7 +113,7 @@ Steps 1-5 done; step 6 started: both paper runners are set up on the user's Mac.
 2026-12-01 (8 momentum buys as market-on-close orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
 expired at the close. On 2026-12-02 all 8 momentum buys, sent as DAY orders, filled in full.
 Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-481 tests pass.
+501 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).
@@ -178,9 +179,9 @@ Next:
 - Each trading day dry run both runners inside 15:00-15:35 ET (22:00-22:35 on the Mac's clock; see `RUNBOOK.md`);
   `--submit` only when a dry run plans orders and the user chooses to (the user runs it). Run
   `python compare.py --strategy both` from 2026-12-03 (the 12-02 fills need that day's close), then weekly.
-- Before the January rebalance: `AUDIT-OPEN.md` item 48 (an accepted sell that does not fill does not stop the
-  buys; being worked on in a separate session since 2026-12-02) and item 29 (stale index membership: refresh after
-  the December reconstitution).
+- Before the January rebalance: `AUDIT-OPEN.md` item 29 (stale index membership: refresh after the December
+  reconstitution). Item 48 is fixed (a momentum rebalance's buys wait for its sells to fill; covered by tests only,
+  no sell has run against Alpaca yet).
 - Agent sessions: the guard hook allows `source ~/.alpaca_paper_env && ...` but blocks it inside `zsh -c '...'`.
 - Done (PR #9): `RUNBOOK.md`; parameter plateau check (`analysis/param_plateau.py`). Result: 252/21/8 = 0.70,
   neighbours 0.67-0.74, rule says PLATEAU; lookback matters more than top_n (63 row 0.88-0.96).

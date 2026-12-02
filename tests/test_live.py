@@ -1138,6 +1138,196 @@ def test_a_failed_sell_sends_the_other_sells_but_no_buys(monkeypatch):
     assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None
 
 
+# ---------- buys wait for the sells to fill ----------
+
+class FakeTime:
+    """live.py's timer: sleeping only moves it on, so a test of the wait takes no real time."""
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+def timer(monkeypatch):
+    fake = FakeTime()
+    monkeypatch.setattr(live, "time", fake)
+    return fake
+
+
+def filling(*answers, **kwargs):
+    """A broker that accepts every order. Lookups of the first sell give `answers` in turn, then the last one for
+    good (an exception is raised); every other order is filled. `.calls` records sends and lookups in order."""
+    b = PaperSimBroker(**kwargs)
+    send, look, first, left = b.submit_market_order, b.order, [], list(answers)
+    b.calls = []
+
+    def submit(o):
+        reply = send(o)
+        if o.side == "sell" and not first:
+            first.append(reply["id"])
+        b.calls.append(("send", o.side))
+        return reply
+
+    def order(order_id):
+        b.calls.append(("lookup", order_id))
+        if order_id not in first:
+            return look(order_id)
+        answer = left.pop(0) if len(left) > 1 else left[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return {**look(order_id), "status": answer}
+
+    b.submit_market_order, b.order = submit, order
+    return b
+
+
+# far above any target, so these are sold and there are buys too
+OVERWEIGHT = {"A": 1000.0, "B": 1000.0, "C": 1000.0, "D": 1000.0}
+SELL = broker.OrderRequest("A", 5, "sell", "tm-a-sell")
+BUY = broker.OrderRequest("B", 5, "buy", "tm-b-buy")
+
+
+def planned_sides():
+    return [e["side"] for e in events(live.LOG_DIR) if e["kind"] == "planned_order"]
+
+
+@pytest.mark.parametrize("status", ["rejected", "expired", "canceled", "partially_filled", "accepted"])
+def test_no_buys_when_an_accepted_sell_does_not_fill(monkeypatch, timer, status):
+    fake_market(monkeypatch)
+    b = filling(status, positions=OVERWEIGHT)
+    live.run(b, submit=True, now=NOON)
+    planned = planned_sides()
+    assert planned.count("sell") > 1 and "buy" in planned  # the case under test
+    assert [o.side for o in b.submitted] == ["sell"] * planned.count("sell")
+    sold = b.submitted[0].symbol
+    assert any(f"{sold} {status}" in m and f"{planned.count('buy')} buy" in m for m in alerts())
+    assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None
+    live.run(b, submit=True, now=NOON)  # the sells may still be working: no second batch the same day
+    assert len(b.submitted) == planned.count("sell")
+
+
+def test_buys_go_out_once_every_sell_has_filled(monkeypatch, timer):
+    fake_market(monkeypatch)
+    b = filling("accepted", "partially_filled", "filled", positions=OVERWEIGHT)
+    live.run(b, submit=True, now=NOON)
+    planned = planned_sides()
+    assert [o.side for o in b.submitted] == planned
+    first_buy = b.calls.index(("send", "buy"))
+    assert [c[0] for c in b.calls[:first_buy]].count("lookup") >= planned.count("sell") + 2
+    assert "lookup" not in [c[0] for c in b.calls[first_buy:]]  # buys are not waited for
+    assert timer.now > 0
+    kinds = [e["kind"] for e in events(live.LOG_DIR)]
+    assert kinds.index("waiting_for_sells") < kinds.index("sells_filled")  # the pause is announced, not silent
+    assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] == "2026-11"
+
+
+def test_the_wait_for_a_pending_sell_gives_up_after_the_limit(timer):
+    b = filling("accepted")
+    assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is False
+    assert b.submitted == [SELL]
+    assert live.SELL_FILL_WAIT_SECONDS <= timer.now <= live.SELL_FILL_WAIT_SECONDS + live.SELL_POLL_SECONDS
+
+
+def test_waiting_on_a_full_portfolio_of_sells_stays_within_the_request_limit(timer):
+    lookups = []
+    b = PaperSimBroker()
+    look = b.order
+    b.order = lambda order_id: lookups.append(order_id) or {**look(order_id), "status": "accepted"}
+    sells = [broker.OrderRequest(f"S{i}", 1, "sell", f"tm-s{i}-sell") for i in range(8)]  # TOP_N positions
+    live.submit_all(b, sells, True, wait_for_sells=True)
+    per_minute = len(lookups) / (timer.now / 60)
+    assert per_minute <= 120  # Alpaca allows 200 requests a minute; the rest of the run needs some too
+
+
+def test_a_dead_sell_ends_the_wait_at_once(timer):
+    b = filling("rejected")
+    assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is False
+    assert b.submitted == [SELL] and timer.now == 0
+
+
+def test_a_dead_sell_ahead_of_a_pending_one_ends_the_wait_at_once(timer):
+    b = PaperSimBroker()
+    look = b.order
+    b.order = lambda order_id: {**look(order_id), "status": "rejected" if order_id == "0" else "accepted"}
+    live.submit_all(b, [SELL, broker.OrderRequest("C", 5, "sell", "tm-c-sell")], True, wait_for_sells=True)
+    assert timer.now == 0
+
+
+def test_sells_only_with_a_refused_sell_is_not_done_even_if_the_others_fill(timer):
+    b = PaperSimBroker()
+    send = b.submit_market_order
+
+    def submit(o):
+        if o.symbol == "A":
+            raise RuntimeError("refused")
+        return send(o)
+
+    b.submit_market_order = submit
+    sells = [SELL, broker.OrderRequest("C", 5, "sell", "tm-c-sell")]
+    assert live.submit_all(b, sells, True, wait_for_sells=True) is False
+
+
+def test_no_buys_when_a_sell_cannot_be_looked_up(timer):
+    b = filling(TimeoutError("no answer"))
+    assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is False
+    assert b.submitted == [SELL]
+    assert any("no answer" in m for m in alerts())
+
+
+def test_one_failed_lookup_does_not_stop_the_buys(timer):
+    b = filling(TimeoutError("no answer"), "filled")
+    assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is True
+    assert b.submitted == [SELL, BUY]
+
+
+def test_a_failed_lookup_is_logged_once_even_when_a_retry_works(timer):
+    b = filling(TimeoutError("no answer"), TimeoutError("no answer"), "filled")
+    assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is True
+    errors = [e for e in events(live.LOG_DIR) if e["kind"] == "error"]
+    assert [(e["where"], e["symbol"]) for e in errors] == [("order_lookup", "A")]
+
+
+def test_stopping_the_run_during_the_wait_is_alerted(timer):
+    def ctrl_c(seconds):
+        raise KeyboardInterrupt
+
+    timer.sleep = ctrl_c
+    b = filling("accepted")
+    with pytest.raises(KeyboardInterrupt):
+        live.submit_all(b, [SELL, BUY], True, wait_for_sells=True)
+    assert b.submitted == [SELL]
+    assert any("wait for sells interrupted (KeyboardInterrupt): 1 buy order(s) not sent" in m for m in alerts())
+
+
+def test_a_rebalance_of_sells_only_is_not_done_until_they_fill(timer):
+    b = filling("expired")
+    assert live.submit_all(b, [SELL], True, wait_for_sells=True) is False
+    assert any("A expired" in m for m in alerts())
+    assert live.submit_all(filling("filled"), [SELL], True, wait_for_sells=True) is True
+
+
+def test_the_cutoff_is_checked_after_the_wait_not_before_it(timer):
+    b = filling("accepted", "filled")
+    b.can_submit_order = lambda allow_early=False: (timer.now == 0, "only 14 min to close")
+    assert live.submit_all(b, [SELL, BUY], True, wait_for_sells=True) is False
+    assert b.submitted == [SELL]
+
+
+def test_a_liquidation_does_not_wait_for_fills(monkeypatch, timer):
+    fake_market(monkeypatch)
+    b = filling("accepted", equity=100_000.0, positions={"A": 10.0})
+    live.run(b, submit=True, now=datetime(2026, 11, 23, 12, 0, tzinfo=live.ET))  # sets peak 100k
+    b._equity = 70_000.0
+    b.calls.clear()
+    live.run(b, submit=True, now=NOON)
+    assert b.calls == [("send", "sell")]
+
+
 # ---------- a run that resumes on another day ----------
 
 def moving_clock(monkeypatch):

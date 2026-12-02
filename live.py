@@ -23,9 +23,11 @@ Each run:
      lacks a price on a momentum day when it was already a member; alerts (without aborting) if it joined later.
 
 With --submit, only one rebalance batch is attempted per day, accepted or not, a failed sell stops the buys, and no
-order goes out once the New York date has changed since the run started. Kill-switch liquidations are not limited
-this way, and may go out earlier than 60 minutes before the close, but not later than 15. A run exits while another run of the same strategy is going, and if the lock file cannot be used it only
-liquidates a killed account.
+order goes out once the New York date has changed since the run started. A rebalance sends its buys only after every
+sell has filled, waiting about 2 minutes; otherwise it sends none and the month is not recorded. Kill-switch
+liquidations are not limited this way, and may go out earlier than 60 minutes before the close, but not later than 15.
+A run exits while another run of the same strategy is going, and if the lock file cannot be used it only liquidates a
+killed account.
 
 Everything goes to logs/YYYY-MM-DD.jsonl; alerts are also printed to stderr.
 """
@@ -37,6 +39,7 @@ import json
 import math
 import os
 import sys
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -63,6 +66,9 @@ LIMITS = RiskLimits()
 ORDER_PREFIX = "tm"
 ACCOUNT_ENV, TREND_ACCOUNT_ENV = "ALPACA_ACCOUNT_NUMBER", "ALPACA_TREND_ACCOUNT_NUMBER"
 MAX_DATA_AGE_DAYS = 5
+SELL_FILL_WAIT_SECONDS = 120  # a judgement: how long Alpaca paper takes to fill a day sell has not been measured
+SELL_POLL_SECONDS = 5  # each pending sell costs a request per poll, and Alpaca allows 200 requests a minute
+FINAL_STATUSES = frozenset({"filled", "canceled", "expired", "rejected", "done_for_day", "replaced"})
 
 
 # ---------- pure helpers (unit tested) ----------
@@ -248,11 +254,10 @@ def record_attempt(state: dict, today: pd.Timestamp, save: Callable[[dict], None
 
 
 def log_order_updates(broker: Broker, state: dict, today: pd.Timestamp) -> None:
-    final = {"filled", "canceled", "expired", "rejected", "done_for_day", "replaced"}
     since = (today - timedelta(days=7)).date().isoformat()
     for o in broker.orders_since(since):
         cid = o.get("client_order_id") or ""
-        if cid.startswith(ORDER_PREFIX + "-") and o["status"] in final and cid not in state["logged_orders"]:
+        if cid.startswith(ORDER_PREFIX + "-") and o["status"] in FINAL_STATUSES and cid not in state["logged_orders"]:
             written = log_event("fill" if o["status"] == "filled" else "order_final", **o)
             if o["status"] != "filled":
                 written &= log_event("alert", message=f"order {cid} ended {o['status']}", filled_qty=o["filled_qty"])
@@ -329,16 +334,45 @@ def history_is_incomplete(index: pd.DatetimeIndex, eligible: pd.DataFrame, signa
     return False
 
 
+def unfilled_sells(broker: Broker, sells: list[dict]) -> list[str]:
+    """Wait about SELL_FILL_WAIT_SECONDS (longer if lookups are slow) for the accepted `sells` (submit replies) to
+    fill. Returns what was not seen to fill, empty when all did. Gives up at once on a sell that has ended unfilled; a
+    failed lookup is retried until the limit. Nothing is cancelled."""
+    waiting = {s["id"]: (s["symbol"], "not looked up") for s in sells}
+    deadline = time.monotonic() + SELL_FILL_WAIT_SECONDS
+    logged: set[str] = set()
+    while True:
+        ended = False
+        for order_id, (symbol, _) in list(waiting.items()):
+            try:
+                o = broker.order(order_id)
+            except Exception as e:  # unknown is not filled
+                if order_id not in logged:  # once per order: a retry that works would otherwise leave no trace
+                    logged.add(order_id)
+                    log_event("error", where="order_lookup", symbol=symbol, error=repr(e))
+                waiting[order_id] = (symbol, f"lookup failed: {e!r}")
+                continue
+            if o["status"] == "filled":
+                del waiting[order_id]
+            else:
+                waiting[order_id] = (symbol, f"{o['status']} ({o.get('filled_qty', 0):g} filled)")
+                ended = ended or o["status"] in FINAL_STATUSES
+        if not waiting or ended or time.monotonic() >= deadline:
+            return [f"{symbol} {state}" for symbol, state in waiting.values()]
+        time.sleep(SELL_POLL_SECONDS)
+
+
 def submit_all(
     broker: Broker, orders: list[OrderRequest], submit: bool,
     before_first_send: Callable[[], Callable[[], None]] | None = None,
-    date_changed: Callable[[], bool] | None = None, liquidation: bool = False,
+    date_changed: Callable[[], bool] | None = None, liquidation: bool = False, wait_for_sells: bool = False,
 ) -> bool:
     """Plan lines, then with `submit` the orders in the given order (sells first). True if there was nothing to
-    send or every order was accepted. A failed sell stops the buys. `before_first_send` runs once, just before the
-    first order goes out, and returns an undo that runs if the check right after it refuses (nothing was sent then).
-    `date_changed` is asked before each order, and True stops the batch: a rebalance must not go out on another day
-    than the one it is planned and recorded under. Liquidations pass neither."""
+    send or every order was accepted. A failed sell stops the buys. With `wait_for_sells`, accepted sells must also
+    fill (see `unfilled_sells`) before any buy goes out, and True then means they did. `before_first_send` runs once,
+    just before the first order goes out, and returns an undo that runs if the check right after it refuses (nothing
+    was sent then). `date_changed` is asked before each order, and True stops the batch: a rebalance must not go out
+    on another day than the one it is planned and recorded under. Liquidations pass none of these."""
     if not orders:
         log_event("no_orders")
         return True
@@ -359,9 +393,31 @@ def submit_all(
             return "the New York date changed since the run started"
         return None if ok else why
 
+    sold: list[dict] = []  # accepted sells not yet confirmed filled
+
+    def sells_filled(buys_left: int) -> bool:
+        # said first: a silent two-minute pause invites Ctrl-C
+        log_event("waiting_for_sells", n_orders=len(sold), limit_seconds=SELL_FILL_WAIT_SECONDS)
+        try:
+            unfilled = unfilled_sells(broker, sold)
+        except BaseException as e:  # Ctrl-C or a bug: say what was left undone, then let it stop the run
+            log_event("alert", message=f"wait for sells interrupted ({type(e).__name__}): {buys_left} buy order(s) not "
+                      "sent, rebalance not recorded, sells may still be working (see RUNBOOK.md)")
+            raise
+        if unfilled:
+            log_event("alert", message=f"sell(s) not filled: {', '.join(unfilled)}; not sending the {buys_left} buy "
+                      "order(s), and the rebalance is not recorded as done (see RUNBOOK.md)")
+            return False
+        log_event("sells_filled", n_orders=len(sold))
+        sold.clear()
+        return True
+
     for i, o in enumerate(orders):
         if sell_failed and o.side == "buy":  # the cash and the room the sale was to free are not there
             log_event("alert", message=f"a sell failed: not sending the {len(orders) - i} buy order(s)")
+            return False
+        # before `refusal`: the wait takes time, so the cutoff and the date must be checked after it
+        if wait_for_sells and o.side == "buy" and sold and not sells_filled(len(orders) - i):
             return False
         why = refusal()
         if why is None and i == 0 and before_first_send:
@@ -377,12 +433,18 @@ def submit_all(
             log_event("alert", message=f"not submitting: {why}; {i} of {len(orders)} orders were attempted")
             return False
         try:
-            log_event("order_submitted", **broker.submit_market_order(o))
+            reply = broker.submit_market_order(o)
+            log_event("order_submitted", **reply)
         except Exception as e:  # keep going (but no buys after a failed sell); every failure is logged and alerted
             all_ok = False
             sell_failed = sell_failed or o.side == "sell"
             log_event("error", where="submit", order=asdict(o), error=repr(e))
             log_event("alert", message=f"order failed: {o.client_order_id}")
+        else:
+            if o.side == "sell":
+                sold.append(reply)
+    if wait_for_sells and all_ok and sold:  # sells only: not done until they fill
+        return sells_filled(0)
     return all_ok
 
 
@@ -500,7 +562,8 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
         if submit:  # fail before trading: unrecorded orders would be planned again
             save_state(state)
             log_event("pre_submit", required=True, n_orders=len(orders))
-        all_ok = submit_all(broker, orders, submit, lambda: record_attempt(state, today, save_state), date_changed)
+        all_ok = submit_all(broker, orders, submit, lambda: record_attempt(state, today, save_state), date_changed,
+                            wait_for_sells=True)
         if all_ok and submit:
             state["last_rebalance_month"] = month
     except Exception as e:

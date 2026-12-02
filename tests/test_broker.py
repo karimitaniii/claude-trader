@@ -32,6 +32,10 @@ class FakeClient:
         return [NS(id=2, client_order_id="tm-y", symbol="NVDA", side=OrderSide.BUY, qty="7", status=OrderStatus.FILLED,
                    filled_qty="7", filled_avg_price="101.5")]
 
+    def get_order_by_id(self, order_id):
+        return NS(id=order_id, client_order_id="tm-y", symbol="NVDA", side=OrderSide.SELL, qty="7",
+                  status=OrderStatus.PARTIALLY_FILLED, filled_qty="3", filled_avg_price="101.5")
+
     def get_calendar(self, request):
         return [NS(date=date(2026, 11, 27)), NS(date=date(2026, 11, 30)), NS(date=date(2026, 12, 1))]
 
@@ -104,6 +108,11 @@ def test_reads_positions_and_all_orders(monkeypatch):
     assert (order["status"], order["side"], order["filled_qty"], order["filled_avg_price"]) == (
         "filled", "buy", 7.0, 101.5)
     assert client.query.status == QueryOrderStatus.ALL and client.query.after == datetime(2026, 11, 24)
+
+
+def test_reads_one_order_by_id(monkeypatch):
+    order = adapter(monkeypatch, FakeClient()).order("abc")
+    assert (order["id"], order["status"], order["filled_qty"]) == ("abc", "partially_filled", 3.0)
 
 
 def test_reads_the_account_number(monkeypatch):
