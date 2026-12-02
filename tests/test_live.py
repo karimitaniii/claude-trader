@@ -108,6 +108,7 @@ def events(tmp_logs):
 
 def test_dry_run_plans_but_submits_nothing(monkeypatch):
     fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps(KILLED))
     b = PaperSimBroker()
     live.run(b, submit=False, now=datetime(2026, 11, 24, 12, 0, tzinfo=live.ET))
     kinds = [e["kind"] for e in events(live.LOG_DIR)]
@@ -287,6 +288,7 @@ def test_later_joiner_without_history_warns_but_still_trades(monkeypatch, submit
     unpriced_in(monkeypatch, close, {"A": [start, skip], "B": [start]},
                 joined={"A": pd.Timestamp("2026-10-30"), "B": start + pd.Timedelta(days=1)})
     b = PaperSimBroker()
+    live.STATE_FILE.write_text(json.dumps(KILLED))  # saved state: no missing-file alert
     live.run(b, submit=submit, now=NOON)
     assert len(b.submitted) == (3 if submit else 0)
     log = events(live.LOG_DIR)
@@ -313,6 +315,7 @@ def test_non_member_without_history_is_ignored(monkeypatch):
     close = fake_market(monkeypatch)
     eligible = unpriced_in(monkeypatch, close, {"A": list(lookback_and_skip(close))})
     eligible.loc[:"2026-10-30", "A"] = False  # not a member on the signal day; joining later does not count
+    live.STATE_FILE.write_text(json.dumps(KILLED))
     live.run(PaperSimBroker(), submit=False, now=NOON)
     assert alerts() == []
 
@@ -322,6 +325,7 @@ def test_history_warning_is_logged_even_without_a_signal(monkeypatch):
     start, _ = lookback_and_skip(close)
     close.loc[:start] = np.nan  # every name newly listed: nothing can be scored
     unpriced_in(monkeypatch, close, {}, joined={s: start + pd.Timedelta(days=1) for s in close})
+    live.STATE_FILE.write_text(json.dumps(KILLED))  # saved state: no missing-file alert
     live.run(PaperSimBroker(), submit=False, now=NOON)
     first, second = alerts()
     assert "momentum history" in first and "no valid signal" in second
@@ -330,6 +334,7 @@ def test_history_warning_is_logged_even_without_a_signal(monkeypatch):
 def test_history_shorter_than_the_lookback_is_no_signal_not_a_crash(monkeypatch):
     fake_market(monkeypatch)
     monkeypatch.setitem(live.PARAMS, "lookback", 1000)
+    live.STATE_FILE.write_text(json.dumps(KILLED))  # saved state: no missing-file alert
     live.run(PaperSimBroker(), submit=False, now=NOON)
     assert alerts() == ["no valid signal on 2026-10-30"]
 
@@ -378,6 +383,7 @@ def test_repeated_date_aborts_without_orders(monkeypatch, repeated, before_signa
     else:
         monkeypatch.setattr(live, "load_prices", lambda tickers, refresh: pd.concat([bench, bench.loc[[day]]]).sort_index())
     b = PaperSimBroker()
+    live.STATE_FILE.write_text(json.dumps(KILLED))  # saved state: no missing-file alert
     live.run(b, submit=True, now=NOON)
     assert b.submitted == []
     (message,) = alerts()
@@ -390,6 +396,7 @@ def test_short_stock_download_names_the_days_it_lacks(monkeypatch):
     cut = close.iloc[signal - 100:]  # fewer rows than the lookback
     eligible = pd.DataFrame(True, index=cut.index, columns=cut.columns)
     monkeypatch.setattr(live, "load_universe", lambda kind, refresh: (cut, eligible))
+    live.STATE_FILE.write_text(json.dumps(KILLED))  # saved state: no missing-file alert
     live.run(PaperSimBroker(), submit=False, now=NOON)
     (message,) = alerts()
     assert "only in QQQ" in message and str(close.index[signal - 126].date()) in message
@@ -789,8 +796,11 @@ def test_offline_needs_no_account_number(monkeypatch, tmp_path):
     accounts(monkeypatch, None, None)
     monkeypatch.setattr(live, "ROOT", tmp_path)
     monkeypatch.setattr("sys.argv", ["live.py", "--offline", "--reset-kill-switch"])
+    state = tmp_path / "state" / "offline_state.json"
+    state.parent.mkdir()
+    state.write_text(KILLED_STATE)
     live.main()
-    assert (tmp_path / "state" / "offline_state.json").exists()
+    assert json.loads(state.read_text())["kill"]["killed"] is False
 
 
 # ---------- the orders follow the strategy and the risk layer ----------
@@ -1252,7 +1262,7 @@ def test_without_the_lock_the_kill_is_on_disk_before_the_sale(monkeypatch):
 
 
 def test_reset_holds_the_lock_while_it_saves(monkeypatch):
-    live.STATE_FILE.write_text(json.dumps(KILLED))
+    live.STATE_FILE.write_text(KILLED_STATE)
     save, was_locked = live.save_state, []
 
     def save_while_another_tries_to_run(state):
@@ -1268,3 +1278,131 @@ def test_reset_holds_the_lock_while_it_saves(monkeypatch):
     monkeypatch.setattr("sys.argv", ["live.py", "--reset-kill-switch"])
     live.main()
     assert was_locked == [True]
+
+
+# ---------- reset only after a kill, and a state file that can be trusted ----------
+
+def reset_by_hand(monkeypatch):
+    monkeypatch.setattr(live, "AlpacaPaperBroker", lambda: PaperSimBroker(equity=90_000.0))
+    monkeypatch.setattr("sys.argv", ["live.py", "--reset-kill-switch"])
+    live.main()
+
+
+def saved_state():
+    return live.STATE_FILE.read_bytes() if live.STATE_FILE.exists() else None
+
+
+@pytest.mark.parametrize("saved", [json.dumps(KILLED), None], ids=["not fired", "no state file"])
+def test_reset_is_refused_when_the_switch_has_not_fired(monkeypatch, saved):
+    if saved:
+        live.STATE_FILE.write_text(saved)
+    before = saved_state()
+    with pytest.raises(SystemExit) as exc:
+        reset_by_hand(monkeypatch)
+    assert exc.value.code == 1 and saved_state() == before  # a lower peak would delay the stop
+    assert any("has not fired" in m for m in alerts())
+    assert "manual_reset" not in [e["kind"] for e in events(live.LOG_DIR)]  # compare.py replays these
+
+
+def kill_state(**kill):
+    return json.dumps({"logged_orders": [], "kill": {"peak": 1.0, "killed": False, "days_killed": 0, **kill}}).encode()
+
+
+def with_field(**field):
+    return json.dumps({"logged_orders": [], "kill": None, **field}).encode()
+
+
+DAMAGED = {
+    "empty": b"", "half a file": b'{"kill": ', "not text": b"\xff\xfe", "no keys": b"{}", "a list": b"[]",
+    "null": b"null", "no kill": b'{"logged_orders": []}', "no order record": b'{"kill": null}',
+    "order record not a list": b'{"kill": null, "logged_orders": {}}',
+    "kill without peak": b'{"logged_orders": [], "kill": {"killed": true, "days_killed": 1}}',
+    "peak as text": kill_state(peak="100000"), "peak NaN": kill_state(peak=float("nan")),
+    "killed as text": kill_state(killed="false"), "days as text": kill_state(days_killed="0"),
+    "peak -inf": kill_state(peak=float("-inf")), "peak too large": kill_state(peak=10**400),
+    "peak true": kill_state(peak=True), "days true": kill_state(days_killed=True),
+    "peak past 64 bits": kill_state(peak=2**64),  # finite, but KillSwitch.update cannot take it
+    # a number never equals the recorded text, so a second batch would go out
+    "submit day as number": with_field(last_submit_day=20261124),
+    "rebalance month as number": with_field(last_rebalance_month=202611),
+    # the two are saved together, so the kill switch was removed: going on would forget a halt
+    "check date but no kill switch": with_field(last_kill_check="2026-11-24"),
+}
+
+
+@pytest.mark.parametrize("damaged", DAMAGED.values(), ids=DAMAGED.keys())
+def test_damaged_state_file_stops_the_run_and_is_left_alone(monkeypatch, damaged):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_bytes(damaged)
+    b = PaperSimBroker(positions={"A": 10.0})
+    with pytest.raises(SystemExit) as exc:
+        live.run(b, submit=True, now=NOON)
+    assert exc.value.code == 1 and b.submitted == [] and saved_state() == damaged
+    assert any("damaged state file" in m and "NOT being liquidated" in m for m in alerts())
+
+
+def test_a_killed_account_with_a_peak_past_64_bits_is_still_liquidated(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_bytes(kill_state(peak=2**64, killed=True))
+    b = PaperSimBroker(positions={"A": 10.0})
+    live.run(b, submit=True, now=NOON)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("A", "sell")]
+
+
+def test_unreadable_state_file_stops_the_run(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.mkdir()  # exists, cannot be read
+    b = PaperSimBroker()
+    with pytest.raises(SystemExit):
+        live.run(b, submit=True, now=NOON)
+    assert b.submitted == [] and any("damaged state file" in m for m in alerts())
+
+
+def test_reset_is_refused_on_a_damaged_state_file(monkeypatch):
+    live.STATE_FILE.write_bytes(b"{}")
+    with pytest.raises(SystemExit):
+        reset_by_hand(monkeypatch)
+    assert saved_state() == b"{}" and any("damaged state file" in m for m in alerts())
+
+
+def test_missing_state_file_warns_once_and_the_run_goes_on(monkeypatch):
+    fake_market(monkeypatch)
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    assert "dry_run" in [e["kind"] for e in events(live.LOG_DIR)]
+    live.run(PaperSimBroker(), submit=False, now=NOON)  # the first run saved one
+    assert sum("no state file" in m for m in alerts()) == 1
+    assert not any("no saved kill switch" in m for m in alerts())  # one alert is enough
+
+
+def test_a_state_file_without_a_kill_switch_warns_once(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None}))
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    live.run(PaperSimBroker(), submit=False, now=NOON)  # the first run saved one
+    assert sum("no saved kill switch" in m for m in alerts()) == 1
+
+
+def test_a_run_without_a_saved_kill_switch_saves_one_and_the_month_record(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None}))
+    live.run(PaperSimBroker(), submit=True, now=NOON)
+    state = json.loads(live.STATE_FILE.read_text())
+    assert state["kill"] == {"peak": 100_000.0, "killed": False, "days_killed": 0}
+    assert state["last_rebalance_month"] == "2026-11"  # lost before: the batch could go out again
+
+
+@pytest.mark.parametrize("held", [{"QQQ": 1.0}, None], ids=["wrong-account guard", "broker down"])
+def test_a_run_that_aborts_early_does_not_create_a_state_file(monkeypatch, held):
+    fake_market(monkeypatch)
+    b = PaperSimBroker(positions=held or {})
+
+    def down():
+        raise ConnectionError("down")
+
+    if held is None:
+        monkeypatch.setattr(b, "positions", down)
+        with pytest.raises(ConnectionError):
+            live.run(b, submit=False, now=NOON)
+    else:
+        live.run(b, submit=False, now=NOON)
+    assert not live.STATE_FILE.exists()  # a blank file would silence the missing-file alert next run

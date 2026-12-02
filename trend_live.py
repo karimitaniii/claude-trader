@@ -10,13 +10,14 @@ data. The account holds positions and equity, so the strategies cannot share one
     python trend_live.py              # dry run: plan + log, submit nothing
     python trend_live.py --submit     # submit the day market order to the trend paper account
     python trend_live.py --offline    # dry run with no broker ($100k simulated account)
-    python trend_live.py --reset-kill-switch
+    python trend_live.py --reset-kill-switch   # only after a kill; refused otherwise
 
 Differences from the backtest: paper cash earns no T-bill interest, whole shares leave a little cash, and
 the target is 98% of equity, not 100%: the order is sized on yesterday's close but fills at today's close, so a
 fully invested order could exceed cash on a gap up and be rejected (the strategy would then never enter).
 Same drawdown kill switch as live.py (hard stop, manual reset), so rule 4 holds here too. Logs go to
-logs/trend/, state to state/trend_state.json.
+logs/trend/, state to state/trend_state.json. As in live.py, a damaged state file stops the run; a missing one, or one
+with no saved kill switch, alerts.
 """
 from __future__ import annotations
 
@@ -102,7 +103,7 @@ def run(broker: Broker, submit: bool, now: datetime | None = None) -> None:
 
 def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locked: bool,
               date_changed: Callable[[], bool]) -> None:
-    state = load_state()
+    state = live.read_state(STATE_FILE, load_state)
     log_event = live.log_event
     log_event("run_start", strategy="qqq_trend", mode="submit" if submit else "dry_run",
               broker=type(broker).__name__, limits=asdict(LIMITS))
@@ -174,7 +175,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
         log_event("alert", message=f"run failed: {e!r}")
         raise
     finally:
-        if live.may_save(state, locked):
+        if live.may_save(state, locked) and state["kill"] is not None:  # as in live.py: no blank file
             save_state(state)
         log_event("run_end")
 
@@ -200,8 +201,9 @@ def main() -> None:
         with live.only_run(STATE_FILE) as locked:
             if not locked:
                 live.refuse_without_lock()
-            state = load_state()
+            state = live.read_state(STATE_FILE, load_state)
             ks = kill_switch_from_state(state)
+            live.refuse_unless_killed(ks)
             ks.reset(broker.last_close_equity())
             state["kill"] = kill_switch_to_state(ks)
             save_state(state)
