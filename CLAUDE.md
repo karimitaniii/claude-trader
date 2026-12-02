@@ -117,7 +117,7 @@ expired at the close. Repo: github.com/karimitaniii/claude-trader (public on pur
   checked per order, stale or short data aborts).
 - PR #20 (2026-11-27): each runner refuses the wrong Alpaca account (`RUNBOOK.md`, "Account numbers"). Without its
   account number a runner does nothing, kill-switch liquidation included. Both dry runs passed the check on
-  2026-11-27: momentum 8 buys (85% gross, 10-30 signal), trend none. Order submission has never run against Alpaca.
+  2026-11-27: momentum 8 buys (85% gross, 10-30 signal), trend none. Order submission had not yet run against Alpaca then (first orders: 2026-12-01).
 - PR #21 (2026-11-30): the momentum runner aborts if a name that was a member on a lookback or skip day has no price
   then, or if dates are repeated or differ from QQQ's. Later joiners without history only warn. See `RUNBOOK.md`.
 - PR #22: agent guard hook (`.claude/hooks/guard.py`); agent docs and audits updated.
@@ -168,8 +168,8 @@ Working conventions (how this project has been run):
 - Before a new experiment follow the checklist at the top of `DECISIONS.md` and add it to the variants ledger.
 
 Next:
-- From `main`, run a fresh momentum dry run and, with the user's OK, `--submit` inside 15:00-15:45 ET (22:00-22:45
-  on the Mac's clock) to send the 8 missing buys (sizes change daily: use the day's dry run, not a list here).
+- From `main`, run a fresh momentum dry run and, with the user's OK, `--submit` inside 15:00-15:35 ET (22:00-22:35
+  on the Mac's clock; the runner allows until 15:45, the extra 10 minutes are margin, see `RUNBOOK.md`) to send the 8 missing buys (sizes change daily: use the day's dry run, not a list here).
   `state/live_state.json` had `last_rebalance_month` cleared by hand (backup `state/live_state.json.bak-2026-12-01`)
   so this batch can go out. Check the fills afterwards and report anything unfilled. After that run both runners
   daily and `python compare.py` weekly. Procedure: `RUNBOOK.md`.
