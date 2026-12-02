@@ -189,12 +189,20 @@ def refuse_without_lock() -> None:
     raise SystemExit(1)
 
 
-def record_attempt(state: dict, today: pd.Timestamp, save: Callable[[dict], None]) -> None:
+def record_attempt(state: dict, today: pd.Timestamp, save: Callable[[dict], None]) -> Callable[[], None]:
     """Put on disk that an order is about to go out today, so no later run (even after a killed process) sends
-    another batch the same day. Kill-switch liquidations do not record or check this."""
-    day = today.date().isoformat()
+    another batch the same day. Kill-switch liquidations do not record or check this.
+    Returns an undo for when the run is refused after all, before any order was sent. If the undo cannot save, the
+    day stays used (the safe side) and the error surfaces."""
+    day, before = today.date().isoformat(), state.get("last_submit_day")
     save({**state, "last_submit_day": day})
     state["last_submit_day"] = day  # only once saved: a failed save sends nothing, so must not use up the day
+
+    def undo() -> None:
+        save({**state, "last_submit_day": before})
+        state["last_submit_day"] = before
+
+    return undo
 
 
 def log_order_updates(broker: Broker, state: dict, today: pd.Timestamp) -> None:
@@ -280,13 +288,15 @@ def history_is_incomplete(index: pd.DatetimeIndex, eligible: pd.DataFrame, signa
 
 
 def submit_all(
-    broker: Broker, orders: list[OrderRequest], submit: bool, before_first_send: Callable[[], None] | None = None,
+    broker: Broker, orders: list[OrderRequest], submit: bool,
+    before_first_send: Callable[[], Callable[[], None]] | None = None,
     date_changed: Callable[[], bool] | None = None, liquidation: bool = False,
 ) -> bool:
     """Plan lines, then with `submit` the orders in the given order (sells first). True if there was nothing to
     send or every order was accepted. A failed sell stops the buys. `before_first_send` runs once, just before the
-    first order goes out. `date_changed` is asked before each order, and True stops the batch: a rebalance must not go
-    out on another day than the one it is planned and recorded under. Liquidations pass neither."""
+    first order goes out, and returns an undo that runs if the check right after it refuses (nothing was sent then).
+    `date_changed` is asked before each order, and True stops the batch: a rebalance must not go out on another day
+    than the one it is planned and recorded under. Liquidations pass neither."""
     if not orders:
         log_event("no_orders")
         return True
@@ -313,8 +323,10 @@ def submit_all(
             return False
         why = refusal()
         if why is None and i == 0 and before_first_send:
-            before_first_send()  # writes state, which can take long: ask again right before the order goes out
+            undo = before_first_send()  # writes state, which can take long: ask again right before the order goes out
             why = refusal()
+            if why is not None:
+                undo()  # no order was sent, so the day is not used up
         if why is not None:
             log_event("alert", message=f"not submitting: {why}; {i} of {len(orders)} orders were attempted")
             return False

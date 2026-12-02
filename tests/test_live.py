@@ -160,10 +160,38 @@ def test_the_cutoff_is_checked_again_after_the_attempt_is_recorded():
     b = PaperSimBroker()
     answers = iter([(True, ""), (False, "only 14 min to close")])
     b.can_submit_order = lambda allow_early=False: next(answers)
-    recorded = []
+    recorded, undone = [], []
     sent = live.submit_all(b, [broker.OrderRequest("A", 1, "buy", "tm-x")], True,
-                           before_first_send=lambda: recorded.append(True))
-    assert sent is False and recorded == [True] and b.submitted == []
+                           before_first_send=lambda: recorded.append(True) or (lambda: undone.append(True)))
+    assert sent is False and recorded == [True] and undone == [True] and b.submitted == []
+
+
+def test_a_refusal_before_any_order_leaves_the_day_unused_so_a_retry_can_send():
+    # the second cutoff check fails (e.g. a clock call times out) after the attempt was saved, with nothing sent
+    today = pd.Timestamp("2026-12-02")
+    state, saved = {"last_submit_day": None}, []
+    b = PaperSimBroker()
+    answers = iter([(True, ""), (False, "clock unreachable")])
+    b.can_submit_order = lambda allow_early=False: next(answers)
+    order = broker.OrderRequest("A", 1, "buy", "tm-x")
+    sent = live.submit_all(b, [order], True, lambda: live.record_attempt(state, today, saved.append))
+    assert sent is False and b.submitted == []
+    assert state["last_submit_day"] is None and saved[-1]["last_submit_day"] is None  # memory and disk both undone
+
+    b.can_submit_order = lambda allow_early=False: (True, "")  # the retry, clock healthy
+    assert live.submit_all(b, [order], True, lambda: live.record_attempt(state, today, saved.append)) is True
+    assert len(b.submitted) == 1 and state["last_submit_day"] == "2026-12-02"
+
+
+def test_a_failed_send_keeps_the_day_used():
+    # once a POST was attempted (even one that raised) the outcome is unknown: the day stays used
+    today = pd.Timestamp("2026-12-02")
+    state = {"last_submit_day": None}
+    b = PaperSimBroker()
+    b.submit_market_order = lambda o: (_ for _ in ()).throw(TimeoutError("no answer"))
+    live.submit_all(b, [broker.OrderRequest("A", 1, "buy", "tm-x")], True,
+                    lambda: live.record_attempt(state, today, lambda s: None))
+    assert state["last_submit_day"] == "2026-12-02"
 
 
 def test_stale_data_aborts_with_alert(monkeypatch):

@@ -468,7 +468,7 @@ def test_main_says_why_head_to_head_is_missing(monkeypatch, capsys):
     ("2026-12-02T20:00:00+00:00", True),   # 15:00: 60 min, the first minute orders are accepted
     ("2026-12-02T20:44:00+00:00", True),   # 15:44
     ("2026-12-02T20:45:00+00:00", False),  # 15:45: 15 min left, the broker's own bound is checked per order
-    ("2026-06-02T19:30:00+00:00", True),   # 15:30 EDT: the window follows New York time, not fixed UTC
+    ("2026-06-02T19:30:00+00:00", True),   # 15:30 EDT, before 2026-12-02 so the old window applies: it follows New York time, not fixed UTC
     ("2026-06-02T20:30:00+00:00", False),  # 16:30 EDT
 ])
 def test_orders_can_be_sent_only_inside_the_window(ts, can_act):

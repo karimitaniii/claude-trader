@@ -56,8 +56,8 @@ def event_day(event: dict) -> pd.Timestamp:
 
 def can_send_orders(run: dict) -> bool:
     """True for a `--submit` run started on a weekday while orders could be sent (the window in force on that day)."""
-    # shortcut: holidays and early (13:00) closes are not known here, and a run that then aborted still counts, so a
-    # reset can be dated too early; check the reset days the report prints, add a calendar if one is ever wrong.
+    # shortcut: holidays and early (13:00) closes are not known here (a send at 12:00-12:45 on an early-close day is
+    # missed), and a run that then aborted still counts, so a reset can be dated too early or too late; check the reset days the report prints, add a calendar if one is ever wrong.
     t = pd.Timestamp(run["ts"]).tz_convert(ET)
     start, end = CLOSING_ORDER_WINDOW if t.tz_localize(None).normalize() < CLOSING_ORDERS_UNTIL else ORDER_WINDOW
     return run["mode"] == "submit" and t.weekday() < 5 and start <= (t.hour, t.minute) < end
