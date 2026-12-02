@@ -1,9 +1,10 @@
 """Daily paper-trading runner (Alpaca PAPER account only).
 
-Run once per trading day while the market is open, before ~15:35 ET:
+Run once per trading day between 15:00 and 15:35 ET (orders are refused earlier than 60 and later than 15
+minutes before the close):
 
     python live.py              # dry run against the paper account: plan + log, submit nothing
-    python live.py --submit     # submit market-on-close orders to the paper account
+    python live.py --submit     # submit day market orders to the paper account
     python live.py --offline    # dry run with no broker at all ($100k simulated account)
     python live.py --reset-kill-switch   # after reviewing a kill event: re-arm at current equity
 
@@ -16,13 +17,13 @@ Each run:
   4. refreshes prices and drops today's (incomplete) bar, so decisions use the last close only;
      aborts on stale prices or a short or out-of-date QQQ history,
   5. if no rebalance is recorded for this month: targets from the previous month-end close (same as
-     the backtest), passed through the risk layer, turned into whole-share market-on-close orders; aborts if
+     the backtest), passed through the risk layer, turned into whole-share day market orders; aborts if
      stock and QQQ trading days differ from the momentum lookback day on or either repeats a date, or if a member
      lacks a price on a momentum day when it was already a member; alerts (without aborting) if it joined later.
 
 With --submit, only one rebalance batch is attempted per day, accepted or not, a failed sell stops the buys, and no
 order goes out once the New York date has changed since the run started. Kill-switch liquidations are not limited
-this way. A run exits while another run of the same strategy is going, and if the lock file cannot be used it only
+this way, and may go out earlier than 60 minutes before the close, but not later than 15. A run exits while another run of the same strategy is going, and if the lock file cannot be used it only
 liquidates a killed account.
 
 Everything goes to logs/YYYY-MM-DD.jsonl; alerts are also printed to stderr.
@@ -280,7 +281,7 @@ def history_is_incomplete(index: pd.DatetimeIndex, eligible: pd.DataFrame, signa
 
 def submit_all(
     broker: Broker, orders: list[OrderRequest], submit: bool, before_first_send: Callable[[], None] | None = None,
-    date_changed: Callable[[], bool] | None = None,
+    date_changed: Callable[[], bool] | None = None, liquidation: bool = False,
 ) -> bool:
     """Plan lines, then with `submit` the orders in the given order (sells first). True if there was nothing to
     send or every order was accepted. A failed sell stops the buys. `before_first_send` runs once, just before the
@@ -300,7 +301,7 @@ def submit_all(
             log_event("alert", message=f"a sell failed: not sending the {len(orders) - i} buy order(s)")
             return False
         try:
-            ok, why = broker.can_submit_moc()  # per order: a slow batch can cross the cutoff
+            ok, why = broker.can_submit_order(allow_early=True) if liquidation else broker.can_submit_order()  # per order: a slow batch can cross the cutoff
         except Exception as e:  # cannot tell the time to close: send nothing more
             log_event("error", where="cutoff_check", error=repr(e))
             ok, why = False, f"cutoff check failed: {e!r}"
@@ -312,7 +313,7 @@ def submit_all(
         if i == 0 and before_first_send:
             before_first_send()
         try:
-            log_event("order_submitted", **broker.submit_market_on_close(o))
+            log_event("order_submitted", **broker.submit_market_order(o))
         except Exception as e:  # keep going (but no buys after a failed sell); every failure is logged and alerted
             all_ok = False
             sell_failed = sell_failed or o.side == "sell"
@@ -363,7 +364,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
             log_event("alert", message=f"KILL SWITCH active: equity {equity:,.0f}, peak {ks.peak:,.0f}, limit "
                       f"{LIMITS.kill_drawdown:.0%}. Manual review + --reset-kill-switch required.")
             if positions:
-                submit_all(broker, liquidation_orders(positions, tag), submit)
+                submit_all(broker, liquidation_orders(positions, tag), submit, liquidation=True)
 
         log_order_updates(broker, state, today)
 

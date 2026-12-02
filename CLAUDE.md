@@ -20,8 +20,8 @@ Current files:
 - `risk.py`      risk layer, separate from the strategy and able to override it: position cap, group caps
                  (semis 50%, hardware 35%), sell-off rule (QQQ < 200d SMA -> 50% gross), drawdown kill switch with cooldown;
                  `run_with_risk` is a causal daily loop whose orders are re-run through vectorbt
-- `broker.py`    Alpaca PAPER-only wrapper (paper=True hard-coded, endpoint checked), market-on-close
-                 orders with deterministic client_order_id; `PaperSimBroker` for offline runs/tests
+- `broker.py`    Alpaca PAPER-only wrapper (paper=True hard-coded, endpoint checked), day market
+                 orders (sent 60 to 15 min before the close) with deterministic client_order_id; `PaperSimBroker` for offline runs/tests
 - `live.py`      daily runner: fills -> fresh prices (today's partial bar dropped) -> kill switch ->
                  monthly targets from previous month-end close -> risk layer -> whole-share orders.
                  Dry run by default; `--submit` sends to paper: one rebalance batch a day at most (both runners;
@@ -52,7 +52,7 @@ Current files:
 - QQQ-trend paper strategy (second paper account): `export ALPACA_TREND_API_KEY=... ALPACA_TREND_SECRET_KEY=...
   ALPACA_TREND_ACCOUNT_NUMBER=...`, then `python trend_live.py` / `--submit`, daily, same time window as `live.py`
 - Paper trading: `export ALPACA_API_KEY=... ALPACA_SECRET_KEY=... ALPACA_ACCOUNT_NUMBER=...` (paper keys), then
-  `python live.py` (dry run) / `python live.py --submit`, once per trading day, before ~15:35 ET.
+  `python live.py` (dry run) / `python live.py --submit`, once per trading day, 15:00-15:35 ET.
   After a kill-switch alert: review, then `python live.py --reset-kill-switch`.
 - Walk-forward: `python walkforward.py` (writes `walkforward_oos.png`)
 - Tests: `python -m pytest`
@@ -162,7 +162,7 @@ Working conventions (how this project has been run):
 Next:
 - 2026-12-01 (Tuesday, the next rebalance), plan agreed 2026-11-30: run both dry runs from about 09:45 ET, check the
   planned orders with the user, then the user runs `--submit` on both after the 09:30 open, by 10:30 ET (target for
-  that day; `RUNBOOK.md`'s 15:35 ET stays the latest recommended time, and `can_submit_moc` refuses after 15:45 ET).
+  that day; `RUNBOOK.md`'s 15:35 ET stays the latest recommended time, and `can_submit_order` refuses after 15:45 ET).
   The user decided NOT to submit before 12-01. Procedure: `RUNBOOK.md`. After that run both daily and
   `python compare.py` weekly; read its output together once there are fills. A scheduled task on the Mac (09:30 ET /
   16:30 Mac time that day) runs only the momentum dry run, sourcing `~/.alpaca_paper_env`, and sends a phone reminder.

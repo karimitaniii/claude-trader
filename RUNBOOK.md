@@ -93,21 +93,25 @@ tail -n 20 logs/trend/$(TZ=America/New_York date +%F).jsonl
 On days with nothing to trade, momentum normally logs `no_rebalance` and the trend runner `no_orders`, besides the
 usual `run_start`, `account`, `signal` (trend) and `run_end` lines. That is expected.
 
-## Cutoff (market-on-close orders)
+## Cutoff (day market orders)
 
-- Orders are market-on-close. They must reach Alpaca while the market is open.
-- The code refuses to submit when fewer than **15 minutes** remain before the close (`broker.py`,
-  `can_submit_moc`). On a normal day that is **15:45 ET**. You will see an alert such as
-  `not submitting: only 12 min to close`.
-- The project's own target is to submit **before 15:35 ET** (the time used in the `live.py` and `trend_live.py`
-  headers), which leaves a 10-minute margin.
-- Note: the `can_submit_moc` docstring says "~15:50 ET", but the code checks 15 minutes before close. The code
-  is the stricter of the two, so follow the 15:35 target.
+- Orders are ordinary DAY market orders, not market-on-close. On 2026-12-01 Alpaca's paper account filled only 1
+  of 8 market-on-close orders (STX, 5 of 9 shares) and expired the other 7 at the close. A day order fills at once,
+  so the code only sends it near the close, where the backtest assumes the fill.
+- The code refuses to submit **earlier than 60** or **later than 15** minutes before the close (`broker.py`,
+  `can_submit_order`). On a normal day that is **15:00 to 15:45 ET**. You will see an alert such as
+  `not submitting: 140 min to close: too early, ...` or `only 12 min to close: too late for the order to fill`.
+- A kill-switch liquidation may go out earlier (any time the market is open), but not later than 15 minutes before the
+  close.
+- The project's own target is to submit **between 15:00 and 15:35 ET**, which leaves a 10-minute margin.
+- To resend after a failed day (missing fills): the once-a-month and once-a-day guards in
+  `state/live_state.json` stop a second batch. Do not edit the state file by hand without agreeing it first.
 
 Recommended order: dry runs at about 15:00-15:20 ET, then `--submit` for both before 15:35 ET.
 
 **Early-close days** (for example the day after Thanksgiving, usually a 13:00 ET close): every time above moves with
-the close. Submit at least 25 minutes before it. The code checks the broker's real close time before each order.
+the close (a 13:00 ET close gives a 12:00-12:45 ET window). Submit at least 25 minutes before it. The code checks the
+broker's real close time before each order.
 
 ## Log lines
 

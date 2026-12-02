@@ -33,8 +33,8 @@ from signals import target_weights, targets_from_signal_day
 from trend_live import LIMITS as TREND_LIMITS, LOG_DIR as TREND_LOG_DIR, TARGET_WEIGHT
 from universe import load_universe, symbol_groups, unpriced_members
 
-# New York (hour, minute) in which `can_submit_moc` accepts orders on a full day: open, until 15 minutes before 16:00
-ORDER_WINDOW = ((9, 30), (15, 45))
+# New York (hour, minute) in which `can_submit_order` accepts orders on a full day: from 60 until 15 minutes before 16:00
+ORDER_WINDOW = ((15, 0), (15, 45))
 Resets = Sequence[tuple[pd.Timestamp, pd.Timestamp]]  # (day logged, day applied) per manual kill-switch reset
 
 

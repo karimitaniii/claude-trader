@@ -55,7 +55,10 @@ Decisions and why:
   top-8 basket by min(1, target / trailing 63d vol). Target 25%: CAGR 0.202, vol 0.26, excess Sharpe 0.76 vs
   0.70, MaxDD -0.35 vs -0.57, 2022 -0.24 vs -0.39, but 2020 +0.36 vs +0.90 (sits out the rebound). Paired
   Sharpe diff +0.06, CI [-0.12, 0.26], P>0 0.71: not distinguishable from QQQ (0.78). Not adopted.
-- Market-on-close whole-share orders, monthly rebalance from previous month-end signal (matches backtest).
+- Whole-share day market orders sent 60 to 15 minutes before the close, monthly rebalance from previous month-end
+  signal. Changed 2026-12-02 from market-on-close: on 2026-12-01 Alpaca's paper account filled 1 of 8 closing orders
+  and expired 7. The fill is now a price up to an hour before the close, not the close the backtest uses, so
+  `compare.py` fill slippage vs close is the number to watch.
 - yfinance known-dead tickers skipped (`KNOWN_NO_DATA`) to keep daily runs quiet.
 
 Reproduction note (2026-11-25): the analysis scripts were rewritten from the descriptions above and re-run on fresh
