@@ -44,6 +44,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 
 from broker import AlpacaPaperBroker, Broker, OrderRequest, PaperSimBroker
@@ -164,9 +165,11 @@ def read_state(path: Path, load: Callable[[], dict]) -> dict:
         kill, logged = state["kill"], state["logged_orders"]
         # the order dates are compared as text: a number never matches, so a second batch would go out
         dates = (state.get("last_submit_day"), state.get("last_rebalance_month"))
+        # np.isnan: KillSwitch.update calls it, and it raises on integers past 64 bits. A fired switch returns before
+        # that call, so such a file must still load there and liquidate.
         if not (isinstance(logged, list) and all(isinstance(d, (str, type(None))) for d in dates) and (kill is None or (
                 math.isfinite(kill["peak"]) and isinstance(kill["killed"], bool)
-                and isinstance(kill["days_killed"], int)
+                and (kill["killed"] or not np.isnan(kill["peak"])) and isinstance(kill["days_killed"], int)
                 and bool not in (type(kill["peak"]), type(kill["days_killed"]))))):  # bool passes as a number
             raise ValueError("a value of the wrong type")
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as e:

@@ -1321,6 +1321,7 @@ DAMAGED = {
     "killed as text": kill_state(killed="false"), "days as text": kill_state(days_killed="0"),
     "peak -inf": kill_state(peak=float("-inf")), "peak too large": kill_state(peak=10**400),
     "peak true": kill_state(peak=True), "days true": kill_state(days_killed=True),
+    "peak past 64 bits": kill_state(peak=2**64),  # finite, but KillSwitch.update cannot take it
     # a number never equals the recorded text, so a second batch would go out
     "submit day as number": with_field(last_submit_day=20261124),
     "rebalance month as number": with_field(last_rebalance_month=202611),
@@ -1336,6 +1337,14 @@ def test_damaged_state_file_stops_the_run_and_is_left_alone(monkeypatch, damaged
         live.run(b, submit=True, now=NOON)
     assert exc.value.code == 1 and b.submitted == [] and saved_state() == damaged
     assert any("damaged state file" in m and "NOT being liquidated" in m for m in alerts())
+
+
+def test_a_killed_account_with_a_peak_past_64_bits_is_still_liquidated(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_bytes(kill_state(peak=2**64, killed=True))
+    b = PaperSimBroker(positions={"A": 10.0})
+    live.run(b, submit=True, now=NOON)
+    assert [(o.symbol, o.side) for o in b.submitted] == [("A", "sell")]
 
 
 def test_unreadable_state_file_stops_the_run(monkeypatch):
