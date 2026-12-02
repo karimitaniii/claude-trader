@@ -131,7 +131,7 @@ expired at the close. Repo: github.com/karimitaniii/claude-trader (public on pur
 - 2026-12-02 dry runs from `main` (nothing sent): momentum plans 8 buys at 50% gross (the hardware cap first trims
   hardware names from 50% to 35%, leaving 85% gross; QQQ below its 200d average then scales gross down to 50%): AMD 15, INTC 117, LITE 8, MRVL 47, MU 10,
   SNDK 54, STX 3 (5 already held), WDC 15. Trend plans no orders (QQQ below trend, in cash). Both account checks passed.
-- Kill-switch state (2026-12-02, audit items 9 and 21), both runners: `--reset-kill-switch` is refused unless the switch
+- PR #33 (2026-12-02): kill-switch state, audit items 9 and 21, both runners: `--reset-kill-switch` is refused unless the switch
   has fired; a damaged state file alerts, exits 1 and is left as it is; a missing one alerts and the run goes on,
   `--submit` included. See `RUNBOOK.md`. Covered by tests only, not tried against Alpaca.
 
