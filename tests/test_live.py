@@ -1308,6 +1308,10 @@ def kill_state(**kill):
     return json.dumps({"logged_orders": [], "kill": {"peak": 1.0, "killed": False, "days_killed": 0, **kill}}).encode()
 
 
+def with_field(**field):
+    return json.dumps({"logged_orders": [], "kill": None, **field}).encode()
+
+
 DAMAGED = {
     "empty": b"", "half a file": b'{"kill": ', "not text": b"\xff\xfe", "no keys": b"{}", "a list": b"[]",
     "null": b"null", "no kill": b'{"logged_orders": []}', "no order record": b'{"kill": null}',
@@ -1317,6 +1321,9 @@ DAMAGED = {
     "killed as text": kill_state(killed="false"), "days as text": kill_state(days_killed="0"),
     "peak -inf": kill_state(peak=float("-inf")), "peak too large": kill_state(peak=10**400),
     "peak true": kill_state(peak=True), "days true": kill_state(days_killed=True),
+    # a number never equals the recorded text, so a second batch would go out
+    "submit day as number": with_field(last_submit_day=20261124),
+    "rebalance month as number": with_field(last_rebalance_month=202611),
 }
 
 
@@ -1353,6 +1360,24 @@ def test_missing_state_file_warns_once_and_the_run_goes_on(monkeypatch):
     assert "dry_run" in [e["kind"] for e in events(live.LOG_DIR)]
     live.run(PaperSimBroker(), submit=False, now=NOON)  # the first run saved one
     assert sum("no state file" in m for m in alerts()) == 1
+    assert not any("no saved kill switch" in m for m in alerts())  # one alert is enough
+
+
+def test_a_state_file_without_a_kill_switch_warns_once(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None}))
+    live.run(PaperSimBroker(), submit=False, now=NOON)
+    live.run(PaperSimBroker(), submit=False, now=NOON)  # the first run saved one
+    assert sum("no saved kill switch" in m for m in alerts()) == 1
+
+
+def test_no_saved_kill_switch_is_checked_even_if_today_was_marked_checked(monkeypatch):
+    fake_market(monkeypatch)
+    live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None, "last_kill_check": "2026-11-24"}))
+    live.run(PaperSimBroker(), submit=True, now=NOON)
+    state = json.loads(live.STATE_FILE.read_text())
+    assert state["kill"] == {"peak": 100_000.0, "killed": False, "days_killed": 0}
+    assert state["last_rebalance_month"] == "2026-11"  # lost before: the batch could go out again
 
 
 @pytest.mark.parametrize("held", [{"QQQ": 1.0}, None], ids=["wrong-account guard", "broker down"])

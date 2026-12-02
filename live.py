@@ -153,15 +153,18 @@ def kill_switch_to_state(ks: KillSwitch) -> dict:
 
 
 def read_state(path: Path, load: Callable[[], dict]) -> dict:
-    """`load()`, checked. A missing file only warns (normal on a first run). A damaged one exits and is left alone:
-    going on without it would forget the kill switch's peak and any kill."""
+    """`load()`, checked. A missing file, or one with no saved kill switch, only warns (normal on a first run). A damaged
+    one exits and is left alone: going on without it would forget the kill switch's peak and any kill."""
     try:
-        if not path.exists():
+        found = path.exists()
+        if not found:
             log_event("alert", message=f"no state file {path.name}: starting fresh. Normal only on a first run; if this "
                       "account has traded, its kill-switch peak and any kill are forgotten (see RUNBOOK.md)")
         state = load()
         kill, logged = state["kill"], state["logged_orders"]
-        if not (isinstance(logged, list) and (kill is None or (
+        # the order dates are compared as text: a number never matches, so a second batch would go out
+        dates = (state.get("last_submit_day"), state.get("last_rebalance_month"))
+        if not (isinstance(logged, list) and all(isinstance(d, (str, type(None))) for d in dates) and (kill is None or (
                 math.isfinite(kill["peak"]) and isinstance(kill["killed"], bool)
                 and isinstance(kill["days_killed"], int)
                 and bool not in (type(kill["peak"]), type(kill["days_killed"]))))):  # bool passes as a number
@@ -171,6 +174,9 @@ def read_state(path: Path, load: Callable[[], dict]) -> dict:
                   "kill-switch check, reset or orders, so a killed account is NOT being liquidated. Check the "
                   "dashboard now (see RUNBOOK.md)")
         raise SystemExit(1)
+    if found and state["kill"] is None:
+        log_event("alert", message=f"no saved kill switch in {path.name}: its peak starts again from the last close and "
+                  "any kill is forgotten. Normal only if this account has not traded (see RUNBOOK.md)")
     return state
 
 
@@ -400,7 +406,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
 
         # The kill switch needs only the broker, so it runs before anything that can fail on market or order data.
         ks = kill_switch_from_state(state)
-        if state.get("last_kill_check") != today.date().isoformat():
+        if state["kill"] is None or state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
             if may_save(state, locked):

@@ -16,7 +16,8 @@ Differences from the backtest: paper cash earns no T-bill interest, whole shares
 the target is 98% of equity, not 100%: the order is sized on yesterday's close but fills at today's close, so a
 fully invested order could exceed cash on a gap up and be rejected (the strategy would then never enter).
 Same drawdown kill switch as live.py (hard stop, manual reset), so rule 4 holds here too. Logs go to
-logs/trend/, state to state/trend_state.json. As in live.py, a damaged state file stops the run and a missing one alerts.
+logs/trend/, state to state/trend_state.json. As in live.py, a damaged state file stops the run; a missing one, or one
+with no saved kill switch, alerts.
 """
 from __future__ import annotations
 
@@ -115,7 +116,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
 
         # The kill switch needs only the broker, so it runs before anything that can fail on market or order data.
         ks = kill_switch_from_state(state)
-        if state.get("last_kill_check") != today.date().isoformat():
+        if state["kill"] is None or state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
             if live.may_save(state, locked):

@@ -151,19 +151,26 @@ kinds are also printed to the terminal (stderr).
   the alert stops. Anywhere else, stop and do not `--submit`: check you are in the right folder, put the old file back
   (if it is gone, rebuild it as below, over any new one), and dry run again. With `--reset-kill-switch` nothing is
   saved: you are probably in the wrong folder.
+- **`no saved kill switch in <name>: ...`**: the file is there but its `kill` is `null`: a hand edit, or a run of older
+  code that stopped early. The run **goes on**, and starts a new peak at the last close's equity, not killed. Normal only
+  if the account has not traded. Otherwise do not `--submit`: put back the peak and any kill as described below. With
+  `--reset-kill-switch` the reset is then refused and nothing is saved.
 - **`damaged state file <name> (...)`**: the file is there but cannot be read or lacks what the runner needs. The
   runner exits (status 1) and leaves the file alone: no kill-switch check, reset or orders, so a killed account is
   **not** being liquidated. If the type in brackets is `PermissionError` or another `OSError`, fix access and run
   again; do not edit the file. Otherwise:
-  1. Check the dashboard now. If this strategy's logs show a `KILL SWITCH` alert since the last `manual_reset`, sell
-     everything by hand, however far equity has recovered. Also sell if the account is 25% or more below its peak:
-     the file's `peak` if you can still read it, else the highest equity in the dashboard's history since the last
-     reset (the logs can miss the peak day).
-  2. Keep a copy, then repair the file. It needs `logged_orders` (a list) and `kill`. If you sold for either reason,
-     write `"kill": {"peak": <that peak>, "killed": true, "days_killed": 0}` and re-arm with `--reset-kill-switch`
-     after review. Otherwise keep that peak with `"killed": false`; `"kill": null` forgets it.
-  3. Keep `last_rebalance_month` (momentum, `"YYYY-MM"`) and `last_submit_day` (`"YYYY-MM-DD"`) as they were: without
-     them a second batch can be sent. If you cannot read them and orders went out, enter this month and today.
+  1. Check the dashboard now. The strategy **counts as killed** if any of these is true: the file says
+     `"killed": true`; its logs show a `KILL SWITCH` alert since the last `manual_reset`; or the account is 25% or more
+     below its peak (the file's `peak` if you can still read it, else the highest equity in the dashboard's history
+     since the last reset; the logs can miss the peak day). If it counts as killed, sell everything by hand, however
+     far equity has recovered.
+  2. Keep a copy, then repair the file. It needs `logged_orders` (a list) and `kill`. If it counts as killed, write
+     `"kill": {"peak": <that peak>, "killed": true, "days_killed": 0}` and re-arm with `--reset-kill-switch` after
+     review. Only otherwise write `"kill": {"peak": <that peak>, "killed": false, "days_killed": 0}`. `"kill": null`
+     forgets the peak and any kill.
+  3. Keep `last_rebalance_month` (momentum, `"YYYY-MM"`) and `last_submit_day` (`"YYYY-MM-DD"`) as they were, in
+     quotes (a bare number counts as damaged): without them a second batch can be sent. If you cannot read them and
+     orders went out, enter this month and today.
 
   Do not just delete the file: that forgets the peak, any kill, and the month and day records.
 - **`nothing reset: the kill switch has not fired`**: `--reset-kill-switch` was refused (status 1) and nothing
@@ -286,8 +293,8 @@ alert or error. A run stopped by hand or by a power cut may log no alert: a `pre
 
 - The kill switch fires when previous-close equity is **25%** below the highest value any run has seen
   (`risk.py`, `kill_drawdown`), so run daily. It is checked before any price or order-history request.
-- While killed, every run, dry or not, alerts `KILL SWITCH active: ...` (unless a wrong-account guard, or another
-  run of that strategy still going, stops it first). Only `--submit` before the cutoff sells (`-kill` orders). Once the account is flat, a run whose data
+- While killed, every run, dry or not, alerts `KILL SWITCH active: ...` (unless a wrong-account guard, a damaged
+  state file, or another run of that strategy still going, stops it first). Only `--submit` before the cutoff sells (`-kill` orders). Once the account is flat, a run whose data
   downloads succeed also logs `killed`.
 - It stays killed until a person reviews and re-arms it. **Do not re-arm without reviewing why it fired.** Review
   the logs, decide, then run the reset for that strategy:
