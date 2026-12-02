@@ -106,11 +106,12 @@ Current files:
    improves out-of-sample results over the baseline. Log LLM outputs live to avoid
    training-data look-ahead bias in evaluation.
 
-## Status (2026-12-01)
+## Status (2026-12-02)
 
-Steps 1-5 done; step 6 started: both paper runners are set up and dry-run tested on the user's Mac; no orders
-submitted yet. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-411 tests pass.
+Steps 1-5 done; step 6 started: both paper runners are set up on the user's Mac. First paper orders were sent on
+2026-12-01 (8 momentum buys as market-on-close orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
+expired at the close. Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
+424 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).
@@ -123,6 +124,10 @@ submitted yet. Repo: github.com/karimitaniii/claude-trader (public on purpose, `
 - PR #26 (2026-12-01): `compare.py` fixes (audit items 14-18: slippage, partial fills, equity dates, kill switch and
   manual resets in both backtests, head to head). Runners and `broker.py` unchanged. Not tried on real fills; its
   remaining limits are items 39-43 in `AUDIT-OPEN.md`.
+- PR #31 (2026-12-02, draft until reviewed): orders are now ordinary DAY market orders sent 60 to 15 minutes before
+  the close (15:00-15:45 ET), not market-on-close. Kill-switch liquidations may go earlier but not later than 15
+  minutes before the close. Fills happen up to an hour before the close, so `compare.py` fill slippage vs close is
+  the number to watch. Not yet tried on Alpaca paper; known gaps are listed in the PR.
 
 Key results (costs on, PIT universe, 2014-02-03..2026-11-25, final closes, recomputed 2026-11-26; numbers and
 reasoning in `DECISIONS.md`):
@@ -160,15 +165,11 @@ Working conventions (how this project has been run):
 - Before a new experiment follow the checklist at the top of `DECISIONS.md` and add it to the variants ledger.
 
 Next:
-- 2026-12-01 (Tuesday, the next rebalance), plan agreed 2026-11-30: run both dry runs from about 09:45 ET, check the
-  planned orders with the user, then the user runs `--submit` on both after the 09:30 open, by 10:30 ET (target for
-  that day; `RUNBOOK.md`'s 15:35 ET stays the latest recommended time, and `can_submit_order` refuses after 15:45 ET).
-  The user decided NOT to submit before 12-01. Procedure: `RUNBOOK.md`. After that run both daily and
-  `python compare.py` weekly; read its output together once there are fills. A scheduled task on the Mac (09:30 ET /
-  16:30 Mac time that day) runs only the momentum dry run, sourcing `~/.alpaca_paper_env`, and sends a phone reminder.
-- Rehearsal dry runs on 2026-11-30: both passed with no alerts ($100k and no positions in each account); momentum 8
-  buys on the old 10-30 signal, trend none. QQQ was below its 200d average on 11-27; if it still is on the 11-30
-  signal day, expect momentum about 50% invested.
+- Merge PR #31 after review. Then, from `main`, run a fresh momentum dry run and, with the user's OK, `--submit`
+  inside 15:00-15:45 ET (22:00-22:45 on the Mac's clock) to send the 8 missing buys (AMD 17, INTC 124, LITE 9,
+  MRVL 50, MU 10, SNDK 57, STX 4, WDC 16). `state/live_state.json` had `last_rebalance_month` cleared by hand
+  (backup `state/live_state.json.bak-2026-12-01`) so this batch can go out. Check the fills afterwards and report
+  anything unfilled. After that run both runners daily and `python compare.py` weekly. Procedure: `RUNBOOK.md`.
 - Agent sessions: the guard hook allows `source ~/.alpaca_paper_env && ...` but blocks it inside `zsh -c '...'`.
 - Done (PR #9): `RUNBOOK.md`; parameter plateau check (`analysis/param_plateau.py`). Result: 252/21/8 = 0.70,
   neighbours 0.67-0.74, rule says PLATEAU; lookback matters more than top_n (63 row 0.88-0.96).
