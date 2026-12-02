@@ -154,8 +154,9 @@ def kill_switch_to_state(ks: KillSwitch) -> dict:
 
 
 def read_state(path: Path, load: Callable[[], dict]) -> dict:
-    """`load()`, checked. A missing file, or one with no saved kill switch, only warns (normal on a first run). A damaged
-    one exits and is left alone: going on without it would forget the kill switch's peak and any kill."""
+    """`load()`, checked. A missing file, or one with no saved kill switch and no check date, only warns (normal on a
+    first run). A damaged one exits and is left alone: going on without it would forget the kill switch's peak and any
+    kill."""
     try:
         found = path.exists()
         if not found:
@@ -172,6 +173,8 @@ def read_state(path: Path, load: Callable[[], dict]) -> dict:
                 and (kill["killed"] or not np.isnan(kill["peak"])) and isinstance(kill["days_killed"], int)
                 and bool not in (type(kill["peak"]), type(kill["days_killed"]))))):  # bool passes as a number
             raise ValueError("a value of the wrong type")
+        if kill is None and state.get("last_kill_check") is not None:  # saved together: the kill switch was removed
+            raise ValueError("a kill check date but no kill switch")
     except (OSError, ValueError, KeyError, TypeError, OverflowError) as e:
         log_event("alert", message=f"damaged state file {path.name} ({type(e).__name__}: {e}). Nothing done: no "
                   "kill-switch check, reset or orders, so a killed account is NOT being liquidated. Check the "
@@ -409,7 +412,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
 
         # The kill switch needs only the broker, so it runs before anything that can fail on market or order data.
         ks = kill_switch_from_state(state)
-        if state["kill"] is None or state.get("last_kill_check") != today.date().isoformat():
+        if state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
             if may_save(state, locked):

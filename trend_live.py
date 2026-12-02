@@ -116,7 +116,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
 
         # The kill switch needs only the broker, so it runs before anything that can fail on market or order data.
         ks = kill_switch_from_state(state)
-        if state["kill"] is None or state.get("last_kill_check") != today.date().isoformat():
+        if state.get("last_kill_check") != today.date().isoformat():
             ks.update(equity, False)  # the trend flag only matters for automatic re-arm, which is off
             state["kill"], state["last_kill_check"] = kill_switch_to_state(ks), today.date().isoformat()
             if live.may_save(state, locked):

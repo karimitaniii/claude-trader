@@ -1325,6 +1325,8 @@ DAMAGED = {
     # a number never equals the recorded text, so a second batch would go out
     "submit day as number": with_field(last_submit_day=20261124),
     "rebalance month as number": with_field(last_rebalance_month=202611),
+    # the two are saved together, so the kill switch was removed: going on would forget a halt
+    "check date but no kill switch": with_field(last_kill_check="2026-11-24"),
 }
 
 
@@ -1380,9 +1382,9 @@ def test_a_state_file_without_a_kill_switch_warns_once(monkeypatch):
     assert sum("no saved kill switch" in m for m in alerts()) == 1
 
 
-def test_no_saved_kill_switch_is_checked_even_if_today_was_marked_checked(monkeypatch):
+def test_a_run_without_a_saved_kill_switch_saves_one_and_the_month_record(monkeypatch):
     fake_market(monkeypatch)
-    live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None, "last_kill_check": "2026-11-24"}))
+    live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None}))
     live.run(PaperSimBroker(), submit=True, now=NOON)
     state = json.loads(live.STATE_FILE.read_text())
     assert state["kill"] == {"peak": 100_000.0, "killed": False, "days_killed": 0}

@@ -656,13 +656,15 @@ def test_reset_is_refused_when_the_switch_has_not_fired(monkeypatch, saved):
     assert "manual_reset" not in [e["kind"] for e in events()]
 
 
-def test_damaged_state_file_stops_the_run_and_is_left_alone(monkeypatch):
+@pytest.mark.parametrize("damaged", ["{}", json.dumps({**KILLED, "kill": None, "last_kill_check": "2026-11-24"})],
+                         ids=["no keys", "check date but no kill switch"])
+def test_damaged_state_file_stops_the_run_and_is_left_alone(monkeypatch, damaged):
     fake_bench(monkeypatch)
-    trend_live.STATE_FILE.write_text("{}")
+    trend_live.STATE_FILE.write_text(damaged)
     b = PaperSimBroker()
     with pytest.raises(SystemExit) as exc:
         trend_live.run(b, submit=True, now=WHEN)
-    assert exc.value.code == 1 and b.submitted == [] and trend_live.STATE_FILE.read_text() == "{}"
+    assert exc.value.code == 1 and b.submitted == [] and trend_live.STATE_FILE.read_text() == damaged
     assert any("damaged state file" in m for m in alert_messages())
 
 
@@ -683,9 +685,9 @@ def test_missing_state_file_warns_and_the_run_goes_on(monkeypatch):
     assert any("no state file" in m for m in alert_messages())
 
 
-def test_no_saved_kill_switch_is_checked_even_if_today_was_marked_checked(monkeypatch):
+def test_a_state_file_without_a_kill_switch_warns_and_saves_one(monkeypatch):
     fake_bench(monkeypatch)
-    trend_live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None, "last_kill_check": "2026-11-24"}))
+    trend_live.STATE_FILE.write_text(json.dumps({**KILLED, "kill": None}))
     trend_live.run(PaperSimBroker(), submit=True, now=WHEN)
     saved = json.loads(trend_live.STATE_FILE.read_text())["kill"]
     assert saved == {"peak": 100_000.0, "killed": False, "days_killed": 0}

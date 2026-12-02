@@ -151,10 +151,11 @@ kinds are also printed to the terminal (stderr).
   the alert stops. Anywhere else, stop and do not `--submit`: check you are in the right folder, put the old file back
   (if it is gone, rebuild it as below, over any new one), and dry run again. With `--reset-kill-switch` nothing is
   saved: you are probably in the wrong folder.
-- **`no saved kill switch in <name>: ...`**: the file is there but its `kill` is `null`: a hand edit, or a run of older
-  code that stopped early. The run **goes on**, and starts a new peak at the last close's equity, not killed. Normal only
-  if the account has not traded. Otherwise do not `--submit`: put back the peak and any kill as described below. With
-  `--reset-kill-switch` the reset is then refused and nothing is saved.
+- **`no saved kill switch in <name>: ...`**: the file is there but its `kill` is `null` and it has no
+  `last_kill_check`: a hand edit, or a run of older code that stopped early. The run **goes on**, and once it gets as
+  far as the kill check starts a new peak at the last close's equity, not killed. Normal only if the account has not
+  traded. Otherwise do not `--submit`: put back the peak and any kill as described below. With `--reset-kill-switch`
+  the reset is then refused and nothing is saved.
 - **`damaged state file <name> (...)`**: the file is there but cannot be read or lacks what the runner needs. The
   runner exits (status 1) and leaves the file alone: no kill-switch check, reset or orders, so a killed account is
   **not** being liquidated. If the type in brackets is `PermissionError` or another `OSError`, fix access and run
@@ -166,8 +167,9 @@ kinds are also printed to the terminal (stderr).
      far equity has recovered.
   2. Keep a copy, then repair the file. It needs `logged_orders` (a list) and `kill`. If it counts as killed, write
      `"kill": {"peak": <that peak>, "killed": true, "days_killed": 0}` and re-arm with `--reset-kill-switch` after
-     review. Only otherwise write `"kill": {"peak": <that peak>, "killed": false, "days_killed": 0}`. `"kill": null`
-     forgets the peak and any kill.
+     review. Only otherwise write `"kill": {"peak": <that peak>, "killed": false, "days_killed": 0}`. Check the digits
+     of the peak: too large a number sells everything. Do not write `"kill": null`: it forgets the peak and any kill,
+     and with a `last_kill_check` still in the file it counts as damaged.
   3. Keep `last_rebalance_month` (momentum, `"YYYY-MM"`) and `last_submit_day` (`"YYYY-MM-DD"`) as they were, in
      quotes (a bare number counts as damaged): without them a second batch can be sent. If you cannot read them and
      orders went out, enter this month and today.
