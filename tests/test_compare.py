@@ -473,3 +473,12 @@ def test_main_says_why_head_to_head_is_missing(monkeypatch, capsys):
 ])
 def test_orders_can_be_sent_only_inside_the_window(ts, can_act):
     assert compare.can_send_orders(_run(ts)) is can_act
+
+
+@pytest.mark.parametrize("ts, can_act", [
+    ("2026-12-01T15:30:00+00:00", True),   # 10:30 EST on the last day of closing orders: the old window still applies
+    ("2026-12-01T14:29:00+00:00", False),  # 09:29 EST: before the old window
+    ("2026-12-02T15:30:00+00:00", False),  # 10:30 EST on the first day of day orders: the new window applies
+])
+def test_runs_before_day_orders_keep_the_old_window(ts, can_act):
+    assert compare.can_send_orders(_run(ts)) is can_act
