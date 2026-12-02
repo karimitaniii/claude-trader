@@ -326,7 +326,11 @@ def submit_all(
             undo = before_first_send()  # writes state, which can take long: ask again right before the order goes out
             why = refusal()
             if why is not None:
-                undo()  # no order was sent, so the day is not used up
+                try:
+                    undo()  # no order was sent, so the day is not used up
+                except Exception as e:  # the marker stays saved: the safe side, but say so
+                    log_event("error", where="undo_attempt", error=repr(e))
+                    why += f" (the day stays used: it could not be given back: {e!r})"
         if why is not None:
             log_event("alert", message=f"not submitting: {why}; {i} of {len(orders)} orders were attempted")
             return False

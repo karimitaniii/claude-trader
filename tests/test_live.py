@@ -183,6 +183,25 @@ def test_a_refusal_before_any_order_leaves_the_day_unused_so_a_retry_can_send():
     assert len(b.submitted) == 1 and state["last_submit_day"] == "2026-12-02"
 
 
+def test_an_undo_that_cannot_save_keeps_the_day_used_and_says_nothing_was_sent():
+    today = pd.Timestamp("2026-12-02")
+    state, saves = {"last_submit_day": None}, []
+
+    def save(s):
+        saves.append(s)
+        if len(saves) > 1:  # the first save records the attempt, the second is the undo
+            raise OSError("disk full")
+
+    b = PaperSimBroker()
+    answers = iter([(True, ""), (False, "clock unreachable")])
+    b.can_submit_order = lambda allow_early=False: next(answers)
+    sent = live.submit_all(b, [broker.OrderRequest("A", 1, "buy", "tm-x")], True,
+                           lambda: live.record_attempt(state, today, save))
+    assert sent is False and b.submitted == [] and state["last_submit_day"] == "2026-12-02"
+    alerts = [e["message"] for e in events(live.LOG_DIR) if e["kind"] == "alert"]
+    assert any("0 of 1 orders were attempted" in m and "day stays used" in m for m in alerts)
+
+
 def test_a_failed_send_keeps_the_day_used():
     # once a POST was attempted (even one that raised) the outcome is unknown: the day stays used
     today = pd.Timestamp("2026-12-02")
