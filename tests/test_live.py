@@ -155,6 +155,17 @@ def test_only_a_liquidation_asks_to_go_out_early(monkeypatch):
     assert asked == [True]
 
 
+def test_the_cutoff_is_checked_again_after_the_attempt_is_recorded():
+    # recording the attempt writes state; a slow write or a sleeping laptop must not carry the first order past the cutoff
+    b = PaperSimBroker()
+    answers = iter([(True, ""), (False, "only 14 min to close")])
+    b.can_submit_order = lambda allow_early=False: next(answers)
+    recorded = []
+    sent = live.submit_all(b, [broker.OrderRequest("A", 1, "buy", "tm-x")], True,
+                           before_first_send=lambda: recorded.append(True))
+    assert sent is False and recorded == [True] and b.submitted == []
+
+
 def test_stale_data_aborts_with_alert(monkeypatch):
     fake_market(monkeypatch)
     b = PaperSimBroker()
@@ -461,7 +472,7 @@ def test_clock_error_mid_batch_stops_and_says_how_far_it_got(monkeypatch):
 
     def clock():
         calls.append(1)
-        return down() if len(calls) == 2 else (True, "")
+        return down() if len(calls) == 3 else (True, "")  # 1st: before order 1, 2nd: again after the attempt is saved
 
     b.can_submit_order = clock
     live.run(b, submit=True, now=NOON)

@@ -296,22 +296,28 @@ def submit_all(
         log_event("dry_run", n_orders=len(orders), orders=[asdict(o) for o in orders])
         return False
     all_ok, sell_failed = True, False
-    for i, o in enumerate(orders):
-        if sell_failed and o.side == "buy":  # the cash and the room the sale was to free are not there
-            log_event("alert", message=f"a sell failed: not sending the {len(orders) - i} buy order(s)")
-            return False
+
+    def refusal() -> str | None:  # why nothing more may go out right now; None when the next order may
         try:
             ok, why = broker.can_submit_order(allow_early=True) if liquidation else broker.can_submit_order()  # per order: a slow batch can cross the cutoff
         except Exception as e:  # cannot tell the time to close: send nothing more
             log_event("error", where="cutoff_check", error=repr(e))
-            ok, why = False, f"cutoff check failed: {e!r}"
+            return f"cutoff check failed: {e!r}"
         if ok and date_changed and date_changed():  # asked last: a machine that slept wakes into an open market
-            ok, why = False, "the New York date changed since the run started"
-        if not ok:
+            return "the New York date changed since the run started"
+        return None if ok else why
+
+    for i, o in enumerate(orders):
+        if sell_failed and o.side == "buy":  # the cash and the room the sale was to free are not there
+            log_event("alert", message=f"a sell failed: not sending the {len(orders) - i} buy order(s)")
+            return False
+        why = refusal()
+        if why is None and i == 0 and before_first_send:
+            before_first_send()  # writes state, which can take long: ask again right before the order goes out
+            why = refusal()
+        if why is not None:
             log_event("alert", message=f"not submitting: {why}; {i} of {len(orders)} orders were attempted")
             return False
-        if i == 0 and before_first_send:
-            before_first_send()
         try:
             log_event("order_submitted", **broker.submit_market_order(o))
         except Exception as e:  # keep going (but no buys after a failed sell); every failure is logged and alerted

@@ -94,9 +94,9 @@ class AlpacaPaperBroker:
             return False, f"market closed; next open {clock.next_open}"
         minutes_left = (clock.next_close - clock.timestamp).total_seconds() / 60
         if minutes_left > MAX_MINUTES_TO_CLOSE and not allow_early:
-            return False, f"{minutes_left:.0f} min to close: too early, a day order would fill far from the close"
+            return False, f"{minutes_left:.1f} min to close: too early, a day order would fill far from the close"
         if minutes_left < MIN_MINUTES_TO_CLOSE:
-            return False, f"only {minutes_left:.0f} min to close: too late for the order to fill"
+            return False, f"only {minutes_left:.1f} min to close: too late for the order to fill"
         return True, f"{minutes_left:.0f} min to close"
 
     def previous_session(self, today: date) -> date | None:

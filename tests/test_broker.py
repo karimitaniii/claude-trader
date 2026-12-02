@@ -74,6 +74,12 @@ def test_a_liquidation_may_go_out_early_but_not_too_late(monkeypatch, minutes, o
     assert adapter(monkeypatch, FakeClient(minutes)).can_submit_order(allow_early=True)[0] is ok
 
 
+@pytest.mark.parametrize("minutes, text", [(60.4, "60.4 min to close: too early"), (14.6, "only 14.6 min to close: too late")])
+def test_a_refusal_shows_the_minutes_without_rounding_into_the_window(monkeypatch, minutes, text):
+    ok, why = adapter(monkeypatch, FakeClient(minutes)).can_submit_order()
+    assert not ok and why.startswith(text)
+
+
 def test_a_liquidation_still_needs_an_open_market(monkeypatch):
     assert adapter(monkeypatch, FakeClient(240, is_open=False)).can_submit_order(allow_early=True)[0] is False
 

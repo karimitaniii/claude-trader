@@ -308,7 +308,7 @@ price cache the runners use, so run it after the daily runs, not at the same tim
 - Submitted orders with no logged fill or final status are listed and left out.
 - Without equity logged before the first trade, only the fills are reported.
 - The shadow backtests apply the kill switch and replay logged manual resets. A reset takes effect from the first
-  later `--submit` run between 09:30 and 15:45 ET, skipping a day whose sale was already sent when you reset. The
+  later `--submit` run between 15:00 and 15:45 ET (09:30 and 15:45 ET before 2026-12-02), skipping a day whose sale was already sent when you reset. The
   report prints those days. Holidays, early closes and aborted runs are not detected, so a printed day can be too early.
   The new peak is the backtest's own close before the day you reset, and later closes are checked against it, so a
   reset can be followed by a new kill.

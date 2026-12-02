@@ -560,6 +560,21 @@ def test_a_liquidation_still_goes_after_the_date_changes(monkeypatch):
     assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
 
 
+def test_only_a_liquidation_asks_to_go_out_early(monkeypatch):
+    fake_bench(monkeypatch)
+    asked = []
+    b = PaperSimBroker()
+    b.can_submit_order = lambda allow_early=False: asked.append(allow_early) or (True, "")
+    trend_live.run(b, submit=True, now=WHEN)  # the entry
+    assert asked and not any(asked)
+    asked.clear()
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    b.can_submit_order = lambda allow_early=False: asked.append(allow_early) or (True, "")
+    trend_live.run(b, submit=True, now=WHEN)  # the kill switch
+    assert asked == [True]
+
+
 def test_without_the_lock_a_later_run_that_day_sends_nothing(monkeypatch):
     fake_bench(monkeypatch)
     checked = {**KILLED, "last_kill_check": "2026-11-24"}  # an earlier run today already did the kill check
