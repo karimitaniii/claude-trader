@@ -2,13 +2,13 @@
 
 Rule: hold 100% QQQ while QQQ's last completed close is at or above its 200-day average, otherwise cash.
 Same timing as the backtest (`analysis/qqq_trend.py`): the signal from day t's close trades at day t+1's
-close, via a market-on-close order. It runs next to `live.py` (momentum) so the two can be compared on live
+close, approximated by a day market order sent in the last hour before the close. It runs next to `live.py` (momentum) so the two can be compared on live
 data. The account holds positions and equity, so the strategies cannot share one paper account:
 
     export ALPACA_TREND_API_KEY=... ALPACA_TREND_SECRET_KEY=...   # keys of the second paper account
     export ALPACA_TREND_ACCOUNT_NUMBER=...  # its account number; any other account is refused, reset included
     python trend_live.py              # dry run: plan + log, submit nothing
-    python trend_live.py --submit     # submit the market-on-close order to the trend paper account
+    python trend_live.py --submit     # submit the day market order to the trend paper account
     python trend_live.py --offline    # dry run with no broker ($100k simulated account)
     python trend_live.py --reset-kill-switch
 
@@ -131,7 +131,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
             log_event("alert", message=f"KILL SWITCH active: equity {equity:,.0f}, peak {ks.peak:,.0f}, limit "
                       f"{LIMITS.kill_drawdown:.0%}. Manual review + --reset-kill-switch required.")
             if positions:
-                live.submit_all(broker, live.liquidation_orders(positions, tag), submit)
+                live.submit_all(broker, live.liquidation_orders(positions, tag), submit, liquidation=True)
 
         live.log_order_updates(broker, state, today)
 
@@ -154,7 +154,7 @@ def _run_once(broker: Broker, submit: bool, today: pd.Timestamp, tag: str, locke
             return
 
         if state.get("last_submit_day") == today.date().isoformat():
-            message = ("an order was already attempted today; if accepted it fills at the close, otherwise see "
+            message = ("an order was already attempted today; if accepted it fills within minutes, otherwise see "
                        "RUNBOOK.md 'Failed or unfilled orders'")
             if submit:
                 log_event("alert", message=f"not submitting: {message}")

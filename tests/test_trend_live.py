@@ -160,8 +160,8 @@ def test_kill_state_is_on_disk_before_any_order_is_sent(monkeypatch):
     trend_live.STATE_FILE.write_text(json.dumps(KILLED))
     b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
     seen = []
-    send = b.submit_market_on_close
-    b.submit_market_on_close = (
+    send = b.submit_market_order
+    b.submit_market_order = (
         lambda o: seen.append(json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"]) or send(o))
     trend_live.run(b, submit=True, now=WHEN)
     assert seen == [True]
@@ -188,7 +188,7 @@ def test_stray_position_is_never_liquidated(monkeypatch):
 def test_cutoff_does_not_record_a_submit_day(monkeypatch):
     fake_bench(monkeypatch)
     b = PaperSimBroker()
-    b.can_submit_moc = lambda: (False, "past the cutoff")
+    b.can_submit_order = lambda: (False, "past the cutoff")
     trend_live.run(b, submit=True, now=WHEN)
     assert json.loads(trend_live.STATE_FILE.read_text())["last_submit_day"] is None
 
@@ -417,7 +417,7 @@ def refusing(order):
 def test_no_second_order_the_same_day_after_a_refusal(monkeypatch):
     fake_bench(monkeypatch)
     b = PaperSimBroker()
-    b.submit_market_on_close = refusing
+    b.submit_market_order = refusing
     trend_live.run(b, submit=True, now=WHEN)
     again = PaperSimBroker()
     trend_live.run(again, submit=True, now=WHEN)
@@ -432,8 +432,8 @@ def test_the_attempt_is_on_disk_before_the_order_is_sent(monkeypatch):
     fake_bench(monkeypatch)
     b = PaperSimBroker()
     seen = []
-    send = b.submit_market_on_close
-    b.submit_market_on_close = (
+    send = b.submit_market_order
+    b.submit_market_order = (
         lambda o: seen.append(json.loads(trend_live.STATE_FILE.read_text()).get("last_submit_day")) or send(o))
     trend_live.run(b, submit=True, now=WHEN)
     assert seen == ["2026-11-24"]
@@ -532,7 +532,7 @@ def test_no_order_goes_once_the_new_york_date_changes(monkeypatch):
     fake_bench(monkeypatch)
     clock = moving_clock(monkeypatch)
     b = PaperSimBroker()
-    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")  # resumes the next day
+    b.can_submit_order = lambda allow_early=False: (setattr(clock, "moment", NEXT_DAY) or True, "")  # resumes the next day
     trend_live.run(b, submit=True)
     assert b.submitted == []
     assert any(e["kind"] == "alert" and "date changed" in e["message"] for e in events())
@@ -544,7 +544,7 @@ def test_a_later_time_the_same_new_york_day_still_sends(monkeypatch):
     clock = moving_clock(monkeypatch)
     b = PaperSimBroker()
     evening = WHEN.replace(hour=20)  # already the next day in UTC
-    b.can_submit_moc = lambda: (setattr(clock, "moment", evening) or True, "")
+    b.can_submit_order = lambda: (setattr(clock, "moment", evening) or True, "")
     trend_live.run(b, submit=True)
     assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "buy")]
     assert json.loads(trend_live.STATE_FILE.read_text())["last_submit_day"] == "2026-11-24"
@@ -555,9 +555,24 @@ def test_a_liquidation_still_goes_after_the_date_changes(monkeypatch):
     clock = moving_clock(monkeypatch)
     trend_live.STATE_FILE.write_text(json.dumps(KILLED))
     b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
-    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")
+    b.can_submit_order = lambda allow_early=False: (setattr(clock, "moment", NEXT_DAY) or True, "")
     trend_live.run(b, submit=True)
     assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
+
+
+def test_only_a_liquidation_asks_to_go_out_early(monkeypatch):
+    fake_bench(monkeypatch)
+    asked = []
+    b = PaperSimBroker()
+    b.can_submit_order = lambda allow_early=False: asked.append(allow_early) or (True, "")
+    trend_live.run(b, submit=True, now=WHEN)  # the entry
+    assert asked and not any(asked)
+    asked.clear()
+    trend_live.STATE_FILE.write_text(json.dumps(KILLED))
+    b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
+    b.can_submit_order = lambda allow_early=False: asked.append(allow_early) or (True, "")
+    trend_live.run(b, submit=True, now=WHEN)  # the kill switch
+    assert asked == [True]
 
 
 def test_without_the_lock_a_later_run_that_day_sends_nothing(monkeypatch):
@@ -588,8 +603,8 @@ def test_without_the_lock_the_kill_is_on_disk_before_the_sale(monkeypatch):
     trend_live.STATE_FILE.write_text(json.dumps(KILLED))
     trend_live.STATE_FILE.with_suffix(".lock").mkdir()
     b = PaperSimBroker(equity=60_000.0, positions={"QQQ": 100.0})
-    seen, send = [], b.submit_market_on_close
-    b.submit_market_on_close = (
+    seen, send = [], b.submit_market_order
+    b.submit_market_order = (
         lambda o: seen.append(json.loads(trend_live.STATE_FILE.read_text())["kill"]["killed"]) or send(o))
     trend_live.run(b, submit=True, now=WHEN)
     assert seen == [True]

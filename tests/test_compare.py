@@ -166,7 +166,7 @@ def test_report_passes_manual_resets_to_the_shadow(tmp_path, monkeypatch):
     _no_slippage_download(monkeypatch)
     _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
                       _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled"),
-                      _reset("2026-12-04T01:00:00+00:00"), _run("2026-12-04T15:00:00+00:00")])
+                      _reset("2026-12-04T01:00:00+00:00"), _run("2026-12-04T20:30:00+00:00")])
     seen = []
     compare.report_strategy("X", tmp_path, lambda s, i, resets: seen.extend(resets) or pd.Series(dtype=float),
                             "cmd", SESSIONS)
@@ -309,40 +309,40 @@ def test_report_names_weekday_runs_missing_from_the_benchmark_download(tmp_path,
 
 @pytest.mark.parametrize("later, expected", [
     ([_run("2026-12-02T20:44:00+00:00")], ["2026-12-02"]),                      # 15:44 New York: can still order
-    ([_run("2026-12-02T20:46:00+00:00"), _run("2026-12-03T15:00:00+00:00")], ["2026-12-03"]),  # past the cutoff
-    ([_run("2026-12-02T16:00:00+00:00", mode="dry_run"), _run("2026-12-03T15:00:00+00:00")], ["2026-12-03"]),
-    ([_run("2026-12-05T15:00:00+00:00"), _run("2026-12-07T15:00:00+00:00")], ["2026-12-07"]),  # Saturday
+    ([_run("2026-12-02T20:46:00+00:00"), _run("2026-12-03T20:30:00+00:00")], ["2026-12-03"]),  # past the cutoff
+    ([_run("2026-12-02T20:30:00+00:00", mode="dry_run"), _run("2026-12-03T20:30:00+00:00")], ["2026-12-03"]),
+    ([_run("2026-12-05T20:30:00+00:00"), _run("2026-12-07T20:30:00+00:00")], ["2026-12-07"]),  # Saturday
     ([], []),                                                                   # no run has acted on it yet
-    ([_run("2026-12-03T13:00:00+00:00"), _run("2026-12-04T14:30:00+00:00")], ["2026-12-04"]),  # 08:00: closed
-    ([_run("2026-12-04T15:00:00+00:00"), _run("2026-12-03T15:00:00+00:00")], ["2026-12-03"]),  # the first one
-], ids=["before the cutoff", "after the cutoff", "dry run", "weekend", "no later run", "before the open",
+    ([_run("2026-12-03T13:00:00+00:00"), _run("2026-12-04T19:30:00+00:00"), _run("2026-12-07T20:30:00+00:00")], ["2026-12-07"]),  # 08:00 closed, 14:30 too early
+    ([_run("2026-12-04T20:30:00+00:00"), _run("2026-12-03T20:30:00+00:00")], ["2026-12-03"]),  # the first one
+], ids=["before the cutoff", "after the cutoff", "dry run", "weekend", "no later run", "before the window",
         "earliest of several"])
 def test_a_reset_applies_from_the_first_submit_run_that_can_act_on_it(later, expected):
-    events = [_run("2026-12-02T14:00:00+00:00"), _reset("2026-12-02T15:00:00+00:00"), *later]
+    events = [_run("2026-12-02T20:00:00+00:00"), _reset("2026-12-02T20:10:00+00:00"), *later]
     assert _applied(events) == list(pd.to_datetime(expected))
 
 
 def test_a_reset_after_the_sale_was_sent_applies_from_a_later_day():
-    sale = {"ts": "2026-12-02T14:00:01+00:00", "kind": "order_submitted", "side": "sell",
+    sale = {"ts": "2026-12-02T20:00:01+00:00", "kind": "order_submitted", "side": "sell",
             "client_order_id": "tm-20261202-A-sell"}
-    events = [_run("2026-12-02T14:00:00+00:00"), sale, _reset("2026-12-02T15:00:00+00:00"),
-              _run("2026-12-02T16:00:00+00:00"), _run("2026-12-03T15:00:00+00:00")]
+    events = [_run("2026-12-02T20:00:00+00:00"), sale, _reset("2026-12-02T20:10:00+00:00"),
+              _run("2026-12-02T20:30:00+00:00"), _run("2026-12-03T20:30:00+00:00")]
     assert _applied(events) == [pd.Timestamp("2026-12-03")]
 
 
 @pytest.mark.parametrize("order", [
-    [("buy", "2026-12-02T14:00:01+00:00")],   # a buy before the reset
-    [("sell", "2026-12-02T16:00:01+00:00")],  # a sell sent after it, by the run that acted on it
+    [("buy", "2026-12-02T19:59:59+00:00")],   # a buy before the reset
+    [("sell", "2026-12-02T20:30:01+00:00")],  # a sell sent after it, by the run that acted on it
 ], ids=["earlier buy", "later sell"])
 def test_other_orders_do_not_delay_a_reset(order):
     sent = [{"ts": ts, "kind": "order_submitted", "side": side} for side, ts in order]
-    events = [_reset("2026-12-02T15:00:00+00:00"), _run("2026-12-02T16:00:00+00:00"), *sent]
+    events = [_reset("2026-12-02T20:00:00+00:00"), _run("2026-12-02T20:30:00+00:00"), *sent]
     assert _applied(events) == [pd.Timestamp("2026-12-02")]
 
 
 def test_every_reset_is_dated():
-    events = [_reset("2026-12-01T15:00:00+00:00"), _run("2026-12-02T15:00:00+00:00"),
-              _reset("2026-12-03T15:00:00+00:00"), _run("2026-12-04T15:00:00+00:00")]
+    events = [_reset("2026-12-01T15:00:00+00:00"), _run("2026-12-02T20:30:00+00:00"),
+              _reset("2026-12-03T15:00:00+00:00"), _run("2026-12-04T20:30:00+00:00")]
     assert compare.reset_days(events) == [(pd.Timestamp("2026-12-01"), pd.Timestamp("2026-12-02")),
                                           (pd.Timestamp("2026-12-03"), pd.Timestamp("2026-12-04"))]
 
@@ -356,7 +356,7 @@ def test_report_says_which_day_each_reset_was_replayed(tmp_path, monkeypatch, ca
     _no_slippage_download(monkeypatch)
     _write(tmp_path, [_account("2026-12-01T15:00:00+00:00", "2026-11-30", 100000.0),
                       _order("fill", "tm-20261201-A-buy", 4.0, 101.0, "filled"),
-                      _reset("2026-12-02T15:00:00+00:00"), _run("2026-12-03T15:00:00+00:00"),
+                      _reset("2026-12-02T15:00:00+00:00"), _run("2026-12-03T20:30:00+00:00"),
                       _reset("2026-12-04T15:00:00+00:00")])
     compare.report_strategy("X", tmp_path, lambda *a: pd.Series(dtype=float), "cmd", SESSIONS)
     out = capsys.readouterr().out
@@ -461,3 +461,37 @@ def test_main_says_why_head_to_head_is_missing(monkeypatch, capsys):
     monkeypatch.setattr(compare, "report_strategy", lambda *a: pd.Series([1.0], index=days[-1:]))
     compare.main()
     assert "Head to head not shown" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ts, can_act", [
+    ("2026-12-02T19:59:00+00:00", False),  # 14:59 New York: 61 min to the close, too early
+    ("2026-12-02T20:00:00+00:00", True),   # 15:00: 60 min, the first minute orders are accepted
+    ("2026-12-02T20:44:00+00:00", True),   # 15:44
+    ("2026-12-02T20:45:00+00:00", False),  # 15:45: 15 min left, the broker's own bound is checked per order
+    ("2026-06-02T19:30:00+00:00", True),   # 15:30 EDT, before 2026-12-02 so the old window applies: it follows New York time, not fixed UTC
+    ("2026-06-02T20:30:00+00:00", False),  # 16:30 EDT
+])
+def test_orders_can_be_sent_only_inside_the_window(ts, can_act):
+    assert compare.can_send_orders(_run(ts)) is can_act
+
+
+@pytest.mark.parametrize("ts, can_act", [
+    ("2026-12-01T15:30:00+00:00", True),   # 10:30 EST on the last day of closing orders: the old window still applies
+    ("2026-12-01T14:29:00+00:00", False),  # 09:29 EST: before the old window
+    ("2026-12-01T14:30:00+00:00", True),   # 09:30 EST: the old window starts here
+    ("2026-12-01T20:44:00+00:00", True),   # 15:44 EST
+    ("2026-12-01T20:45:00+00:00", False),  # 15:45 EST: the old window ends here
+    ("2026-12-02T15:30:00+00:00", False),  # 10:30 EST on the first day of day orders: the new window applies
+])
+def test_runs_before_day_orders_keep_the_old_window(ts, can_act):
+    assert compare.can_send_orders(_run(ts)) is can_act
+
+
+@pytest.mark.parametrize("ts, can_act", [
+    ("2027-06-02T18:59:00+00:00", False),  # 14:59 EDT, after the change to day orders: summer follows New York time too
+    ("2027-06-02T19:00:00+00:00", True),   # 15:00 EDT
+    ("2027-06-02T19:44:00+00:00", True),   # 15:44 EDT
+    ("2027-06-02T19:45:00+00:00", False),  # 15:45 EDT
+])
+def test_the_day_order_window_follows_new_york_time_in_summer(ts, can_act):
+    assert compare.can_send_orders(_run(ts)) is can_act

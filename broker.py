@@ -14,6 +14,8 @@ from typing import Protocol
 
 PAPER_URL_FRAGMENT = "paper-api.alpaca.markets"
 REQUEST_TIMEOUT_SECONDS = 20  # without one a hung call blocks the run, past the closing cutoff
+MAX_MINUTES_TO_CLOSE = 60  # earlier than this a day order fills at the day's price, not near the close
+MIN_MINUTES_TO_CLOSE = 15  # later than this a partial fill may not complete before the close
 
 
 @dataclass(frozen=True)
@@ -28,9 +30,9 @@ class Broker(Protocol):
     def account_number(self) -> str | None: ...
     def last_close_equity(self) -> float: ...
     def positions(self) -> dict[str, float]: ...
-    def submit_market_on_close(self, order: OrderRequest) -> dict: ...
+    def submit_market_order(self, order: OrderRequest) -> dict: ...
     def orders_since(self, iso_date: str) -> list[dict]: ...
-    def can_submit_moc(self) -> tuple[bool, str]: ...
+    def can_submit_order(self, allow_early: bool = False) -> tuple[bool, str]: ...
     def previous_session(self, today: date) -> date | None: ...
 
 
@@ -69,7 +71,7 @@ class AlpacaPaperBroker:
     def positions(self) -> dict[str, float]:
         return {p.symbol: float(p.qty) for p in self._client.get_all_positions()}
 
-    def submit_market_on_close(self, order: OrderRequest) -> dict:
+    def submit_market_order(self, order: OrderRequest) -> dict:
         from alpaca.trading.enums import OrderSide, TimeInForce
         from alpaca.trading.requests import MarketOrderRequest
 
@@ -77,19 +79,24 @@ class AlpacaPaperBroker:
             symbol=order.symbol,
             qty=order.qty,
             side=OrderSide.BUY if order.side == "buy" else OrderSide.SELL,
-            time_in_force=TimeInForce.CLS,  # fill at the closing auction, like the backtest
+            # DAY, not CLS: the paper simulator filled 1 of 8 CLS orders on 2026-12-01 (see RUNBOOK.md). A day order
+            # fills at once, so `can_submit_order` keeps it near the close, where the backtest assumes the fill.
+            time_in_force=TimeInForce.DAY,
             client_order_id=order.client_order_id,
         )
         return _order_dict(self._order_client.submit_order(req))
 
-    def can_submit_moc(self) -> tuple[bool, str]:
-        """Market-on-close orders must arrive while the market is open, before the ~15:50 ET cutoff."""
+    def can_submit_order(self, allow_early: bool = False) -> tuple[bool, str]:
+        """Orders go out only while the market is open, from 60 down to 15 minutes before the close.
+        `allow_early` drops the 60-minute bound, for a kill-switch liquidation that must not wait for the afternoon."""
         clock = self._client.get_clock()
         if not clock.is_open:
             return False, f"market closed; next open {clock.next_open}"
         minutes_left = (clock.next_close - clock.timestamp).total_seconds() / 60
-        if minutes_left < 15:
-            return False, f"only {minutes_left:.0f} min to close: past the closing-auction cutoff"
+        if minutes_left > MAX_MINUTES_TO_CLOSE and not allow_early:
+            return False, f"{minutes_left:.1f} min to close: too early, a day order would fill far from the close"
+        if minutes_left < MIN_MINUTES_TO_CLOSE:
+            return False, f"only {minutes_left:.1f} min to close: too late for the order to fill"
         return True, f"{minutes_left:.0f} min to close"
 
     def previous_session(self, today: date) -> date | None:
@@ -139,7 +146,7 @@ class PaperSimBroker:
     def positions(self) -> dict[str, float]:
         return dict(self._positions)
 
-    def submit_market_on_close(self, order: OrderRequest) -> dict:
+    def submit_market_order(self, order: OrderRequest) -> dict:
         self.submitted.append(order)
         return {"client_order_id": order.client_order_id, "symbol": order.symbol, "side": order.side,
                 "qty": order.qty, "status": "simulated"}
@@ -147,7 +154,7 @@ class PaperSimBroker:
     def orders_since(self, iso_date: str) -> list[dict]:
         return []
 
-    def can_submit_moc(self) -> tuple[bool, str]:
+    def can_submit_order(self, allow_early: bool = False) -> tuple[bool, str]:
         return True, "offline simulation"
 
     def previous_session(self, today: date) -> date | None:

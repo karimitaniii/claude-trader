@@ -142,6 +142,77 @@ def test_kill_switch_liquidates_and_blocks_until_manual_reset(monkeypatch):
     assert json.loads(live.STATE_FILE.read_text())["kill"]["killed"] is True
 
 
+def test_only_a_liquidation_asks_to_go_out_early(monkeypatch):
+    fake_market(monkeypatch)
+    asked = []
+    b = PaperSimBroker(equity=100_000.0, positions={"A": 10.0})
+    b.can_submit_order = lambda allow_early=False: asked.append(allow_early) or (True, "")
+    live.run(b, submit=True, now=datetime(2026, 11, 23, 12, 0, tzinfo=live.ET))  # a rebalance
+    assert asked and not any(asked)
+    asked.clear()
+    b._equity = 70_000.0
+    live.run(b, submit=True, now=datetime(2026, 11, 24, 12, 0, tzinfo=live.ET))  # the kill switch
+    assert asked == [True]
+
+
+def test_the_cutoff_is_checked_again_after_the_attempt_is_recorded():
+    # recording the attempt writes state; a slow write or a sleeping laptop must not carry the first order past the cutoff
+    b = PaperSimBroker()
+    answers = iter([(True, ""), (False, "only 14 min to close")])
+    b.can_submit_order = lambda allow_early=False: next(answers)
+    recorded, undone = [], []
+    sent = live.submit_all(b, [broker.OrderRequest("A", 1, "buy", "tm-x")], True,
+                           before_first_send=lambda: recorded.append(True) or (lambda: undone.append(True)))
+    assert sent is False and recorded == [True] and undone == [True] and b.submitted == []
+
+
+def test_a_refusal_before_any_order_leaves_the_day_unused_so_a_retry_can_send():
+    # the second cutoff check fails (e.g. a clock call times out) after the attempt was saved, with nothing sent
+    today = pd.Timestamp("2026-12-02")
+    state, saved = {"last_submit_day": None}, []
+    b = PaperSimBroker()
+    answers = iter([(True, ""), (False, "clock unreachable")])
+    b.can_submit_order = lambda allow_early=False: next(answers)
+    order = broker.OrderRequest("A", 1, "buy", "tm-x")
+    sent = live.submit_all(b, [order], True, lambda: live.record_attempt(state, today, saved.append))
+    assert sent is False and b.submitted == []
+    assert state["last_submit_day"] is None and saved[-1]["last_submit_day"] is None  # memory and disk both undone
+
+    b.can_submit_order = lambda allow_early=False: (True, "")  # the retry, clock healthy
+    assert live.submit_all(b, [order], True, lambda: live.record_attempt(state, today, saved.append)) is True
+    assert len(b.submitted) == 1 and state["last_submit_day"] == "2026-12-02"
+
+
+def test_an_undo_that_cannot_save_keeps_the_day_used_and_says_nothing_was_sent():
+    today = pd.Timestamp("2026-12-02")
+    state, saves = {"last_submit_day": None}, []
+
+    def save(s):
+        saves.append(s)
+        if len(saves) > 1:  # the first save records the attempt, the second is the undo
+            raise OSError("disk full")
+
+    b = PaperSimBroker()
+    answers = iter([(True, ""), (False, "clock unreachable")])
+    b.can_submit_order = lambda allow_early=False: next(answers)
+    sent = live.submit_all(b, [broker.OrderRequest("A", 1, "buy", "tm-x")], True,
+                           lambda: live.record_attempt(state, today, save))
+    assert sent is False and b.submitted == [] and state["last_submit_day"] == "2026-12-02"
+    alerts = [e["message"] for e in events(live.LOG_DIR) if e["kind"] == "alert"]
+    assert any("0 of 1 orders were attempted" in m and "day stays used" in m for m in alerts)
+
+
+def test_a_failed_send_keeps_the_day_used():
+    # once a POST was attempted (even one that raised) the outcome is unknown: the day stays used
+    today = pd.Timestamp("2026-12-02")
+    state = {"last_submit_day": None}
+    b = PaperSimBroker()
+    b.submit_market_order = lambda o: (_ for _ in ()).throw(TimeoutError("no answer"))
+    live.submit_all(b, [broker.OrderRequest("A", 1, "buy", "tm-x")], True,
+                    lambda: live.record_attempt(state, today, lambda s: None))
+    assert state["last_submit_day"] == "2026-12-02"
+
+
 def test_stale_data_aborts_with_alert(monkeypatch):
     fake_market(monkeypatch)
     b = PaperSimBroker()
@@ -423,7 +494,7 @@ def test_every_order_is_printed_before_anything_is_sent(monkeypatch, capsys, sub
 def test_cutoff_is_checked_before_each_order(monkeypatch):
     fake_market(monkeypatch)
     b = PaperSimBroker()
-    b.can_submit_moc = lambda: (not b.submitted, "past the closing-auction cutoff")
+    b.can_submit_order = lambda: (not b.submitted, "past the order cutoff")
     live.run(b, submit=True, now=NOON)
     assert len(b.submitted) == 1
     assert any("not submitting" in m and "1 of 3" in m for m in alerts())
@@ -435,8 +506,8 @@ def test_kill_state_is_on_disk_before_any_order_is_sent(monkeypatch):
     live.STATE_FILE.write_text(json.dumps(KILLED))
     b = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
     seen = []
-    send = b.submit_market_on_close
-    b.submit_market_on_close = lambda o: seen.append(json.loads(live.STATE_FILE.read_text())["kill"]["killed"]) or send(o)
+    send = b.submit_market_order
+    b.submit_market_order = lambda o: seen.append(json.loads(live.STATE_FILE.read_text())["kill"]["killed"]) or send(o)
     live.run(b, submit=True, now=NOON)
     assert seen == [True]  # a closed terminal or power cut later in the run cannot forget the kill
 
@@ -448,9 +519,9 @@ def test_clock_error_mid_batch_stops_and_says_how_far_it_got(monkeypatch):
 
     def clock():
         calls.append(1)
-        return down() if len(calls) == 2 else (True, "")
+        return down() if len(calls) == 3 else (True, "")  # 1st: before order 1, 2nd: again after the attempt is saved
 
-    b.can_submit_moc = clock
+    b.can_submit_order = clock
     live.run(b, submit=True, now=NOON)
     assert len(b.submitted) == 1
     assert any("not submitting" in m and "1 of 3" in m for m in alerts())
@@ -472,7 +543,7 @@ def test_killed_run_only_ever_sells_what_it_holds(monkeypatch, submit, held):
 def test_rejected_order_leaves_the_month_open(monkeypatch):
     fake_market(monkeypatch)
     b = PaperSimBroker()
-    send, tried = b.submit_market_on_close, []
+    send, tried = b.submit_market_order, []
 
     def flaky(o):
         tried.append(o)
@@ -480,7 +551,7 @@ def test_rejected_order_leaves_the_month_open(monkeypatch):
             raise RuntimeError("rejected")
         return send(o)
 
-    b.submit_market_on_close = flaky
+    b.submit_market_order = flaky
     live.run(b, submit=True, now=NOON)
     assert len(b.submitted) == 2  # the rest still go
     assert json.loads(live.STATE_FILE.read_text())["last_rebalance_month"] is None
@@ -851,7 +922,7 @@ NEXT_DAY = datetime(2026, 11, 25, 12, 0, tzinfo=live.ET)
 def rejecting(symbol_or_side, **kwargs):
     """A broker that refuses the first order whose symbol or side matches and accepts the rest."""
     b = PaperSimBroker(**kwargs)
-    send, refused = b.submit_market_on_close, []
+    send, refused = b.submit_market_order, []
 
     def submit(o):
         if not refused and symbol_or_side in (o.symbol, o.side):
@@ -859,7 +930,7 @@ def rejecting(symbol_or_side, **kwargs):
             raise RuntimeError("rejected")
         return send(o)
 
-    b.submit_market_on_close = submit
+    b.submit_market_order = submit
     return b
 
 
@@ -886,7 +957,7 @@ def test_the_next_day_can_retry_a_refused_order(monkeypatch):
 def test_a_run_killed_mid_batch_cannot_send_again_that_day(monkeypatch):
     fake_market(monkeypatch)
     b = PaperSimBroker()
-    send = b.submit_market_on_close
+    send = b.submit_market_order
 
     def dies_on_the_second_order(o):
         if b.submitted:
@@ -894,7 +965,7 @@ def test_a_run_killed_mid_batch_cannot_send_again_that_day(monkeypatch):
             raise KeyboardInterrupt
         return send(o)
 
-    b.submit_market_on_close = dies_on_the_second_order
+    b.submit_market_order = dies_on_the_second_order
     with monkeypatch.context() as dead, pytest.raises(KeyboardInterrupt):
         live.run(b, submit=True, now=NOON)
     again = PaperSimBroker()
@@ -906,8 +977,8 @@ def test_the_attempt_is_on_disk_before_the_first_order_is_sent(monkeypatch):
     fake_market(monkeypatch)
     b = PaperSimBroker()
     seen = []
-    send = b.submit_market_on_close
-    b.submit_market_on_close = (
+    send = b.submit_market_order
+    b.submit_market_order = (
         lambda o: seen.append(json.loads(live.STATE_FILE.read_text()).get("last_submit_day")) or send(o))
     live.run(b, submit=True, now=NOON)
     assert seen == ["2026-11-24"] * 3
@@ -950,9 +1021,9 @@ def test_a_record_that_failed_to_save_does_not_use_up_the_day(monkeypatch):
 def test_a_cutoff_before_the_first_order_does_not_use_up_the_day(monkeypatch):
     fake_market(monkeypatch)
     b = PaperSimBroker()
-    b.can_submit_moc = lambda: (False, "market closed")
+    b.can_submit_order = lambda: (False, "market closed")
     live.run(b, submit=True, now=NOON)
-    b.can_submit_moc = lambda: (True, "")
+    b.can_submit_order = lambda: (True, "")
     live.run(b, submit=True, now=NOON)
     assert len(b.submitted) == 3
 
@@ -1086,7 +1157,7 @@ def test_no_rebalance_order_goes_once_the_new_york_date_changes(monkeypatch, sen
             clock.moment = NEXT_DAY
         return True, ""
 
-    b.can_submit_moc = market_open_on_waking
+    b.can_submit_order = market_open_on_waking
     live.run(b, submit=True)
     assert len(b.submitted) == sent
     assert any("date changed" in m and f"{sent} of 3" in m for m in alerts())
@@ -1100,7 +1171,7 @@ def test_a_later_time_the_same_new_york_day_still_sends(monkeypatch):
     clock = moving_clock(monkeypatch)
     b = PaperSimBroker()
     evening = NOON.replace(hour=20)  # already the next day in UTC
-    b.can_submit_moc = lambda: (setattr(clock, "moment", evening) or True, "")
+    b.can_submit_order = lambda: (setattr(clock, "moment", evening) or True, "")
     live.run(b, submit=True)
     assert len(b.submitted) == 3
     assert json.loads(live.STATE_FILE.read_text())["last_submit_day"] == "2026-11-24"
@@ -1111,7 +1182,7 @@ def test_a_liquidation_still_goes_after_the_date_changes(monkeypatch):
     clock = moving_clock(monkeypatch)
     live.STATE_FILE.write_text(json.dumps(KILLED))
     b = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
-    b.can_submit_moc = lambda: (setattr(clock, "moment", NEXT_DAY) or True, "")
+    b.can_submit_order = lambda allow_early=False: (setattr(clock, "moment", NEXT_DAY) or True, "")
     live.run(b, submit=True)
     assert [(o.symbol, o.side) for o in b.submitted] == [("A", "sell")]
 
@@ -1173,8 +1244,8 @@ def test_without_the_lock_the_kill_is_on_disk_before_the_sale(monkeypatch):
     live.STATE_FILE.write_text(json.dumps(KILLED))
     live.STATE_FILE.with_suffix(".lock").mkdir()
     b = PaperSimBroker(equity=60_000.0, positions={"A": 10.0})
-    seen, send = [], b.submit_market_on_close
-    b.submit_market_on_close = (
+    seen, send = [], b.submit_market_order
+    b.submit_market_order = (
         lambda o: seen.append(json.loads(live.STATE_FILE.read_text())["kill"]["killed"]) or send(o))
     live.run(b, submit=True, now=NOON)
     assert seen == [True]

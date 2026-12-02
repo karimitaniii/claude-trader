@@ -106,6 +106,9 @@ says not to re-submit that day ("Failed or unfilled orders"). The code deliberat
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
 | 29 | Index membership goes stale with no warning; `refresh=True` refreshes prices only. Newest change in the CSV is 2026-10-09 (A16; CX: an old last change does not prove it is wrong; the December reconstitution date is unchecked) | `universe.py:24, 80-83, 140-149` | C | Medium | No |
+| 48 | Only an exception from a sell stops the buys. A sell that is accepted and then fills partly, expires or is rejected does not, so a rebalance can hold the old shares and the new buys together, past the risk caps, until the next month. The reverse also happens: buys go out right after the sells, while a sell is still pending, so a buy can be rejected for buying power (for example when rotating out of a fully margined name) and use up the day. Found in the #31 review (Codex, Gemini) | `live.py` `submit_all` | C | Medium | No |
+| 49 | A partly filled QQQ entry counts as "invested", so the trend runner sends nothing more for the whole uptrend, not only a month. Predates #31; DAY orders do not remove it. Found in the #31 review (Codex, Gemini) | `trend_live.py` `plan_trend_orders` | C | Medium | No |
+| 50 | Reset replay dates by the run's start time and a fixed 15:00-15:45 ET window: early-close days (12:00-12:45), a run that starts before 15:00 and sends after it, and exactly 15:45:00 are misdated. A same-day morning kill-switch sale also hides an afternoon reset. Only matters once a manual reset is logged. Found in the #31 review (Codex, Gemini) | `compare.py` `can_send_orders`, `reset_days` | C | Low | No |
 
 ## Compare report limits left after #26
 

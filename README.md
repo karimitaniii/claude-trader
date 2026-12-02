@@ -36,7 +36,7 @@ python -m pytest
 python backtest.py             # full backtest + risk-layer report
 python walkforward.py pit      # walk-forward on the point-in-time universe
 python live.py                 # dry run against the paper account (needs the keys and account number, see RUNBOOK.md)
-python live.py --submit        # once per trading day, before ~15:35 ET
+python live.py --submit        # once per trading day, 15:00-15:35 ET
 python compare.py              # paper results vs backtest expectations
 ```
 

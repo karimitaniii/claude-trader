@@ -53,19 +53,35 @@ def adapter(monkeypatch, client):
 
 
 @pytest.mark.parametrize("side, expected", [("buy", OrderSide.BUY), ("sell", OrderSide.SELL)])
-def test_sends_a_market_on_close_order(monkeypatch, side, expected):
+def test_sends_a_day_market_order(monkeypatch, side, expected):
+    # Not CLS: Alpaca's paper simulator filled 1 of 8 closing orders on 2026-12-01 and expired the rest.
     client = FakeClient()
-    out = adapter(monkeypatch, client).submit_market_on_close(OrderRequest("NVDA", 7, side, "tm-x"))
+    out = adapter(monkeypatch, client).submit_market_order(OrderRequest("NVDA", 7, side, "tm-x"))
     req = client.sent[0]
     assert (req.symbol, req.qty, req.side, req.time_in_force, req.client_order_id) == (
-        "NVDA", 7, expected, TimeInForce.CLS, "tm-x")
+        "NVDA", 7, expected, TimeInForce.DAY, "tm-x")
     assert out["status"] == "accepted"
 
 
-@pytest.mark.parametrize("minutes, is_open, ok", [(60, True, True), (15, True, True), (14.9, True, False),
-                                                  (60, False, False)])
-def test_cutoff(monkeypatch, minutes, is_open, ok):
-    assert adapter(monkeypatch, FakeClient(minutes, is_open)).can_submit_moc()[0] is ok
+@pytest.mark.parametrize("minutes, is_open, ok", [(60, True, True), (60.1, True, False), (15, True, True),
+                                                  (14.9, True, False), (60, False, False)])
+def test_orders_only_go_out_in_the_last_hour_before_the_close(monkeypatch, minutes, is_open, ok):
+    assert adapter(monkeypatch, FakeClient(minutes, is_open)).can_submit_order()[0] is ok
+
+
+@pytest.mark.parametrize("minutes, ok", [(240, True), (60.1, True), (15, True), (14.9, False)])
+def test_a_liquidation_may_go_out_early_but_not_too_late(monkeypatch, minutes, ok):
+    assert adapter(monkeypatch, FakeClient(minutes)).can_submit_order(allow_early=True)[0] is ok
+
+
+@pytest.mark.parametrize("minutes, text", [(60.4, "60.4 min to close: too early"), (14.6, "only 14.6 min to close: too late")])
+def test_a_refusal_shows_the_minutes_without_rounding_into_the_window(monkeypatch, minutes, text):
+    ok, why = adapter(monkeypatch, FakeClient(minutes)).can_submit_order()
+    assert not ok and why.startswith(text)
+
+
+def test_a_liquidation_still_needs_an_open_market(monkeypatch):
+    assert adapter(monkeypatch, FakeClient(240, is_open=False)).can_submit_order(allow_early=True)[0] is False
 
 
 def test_uses_previous_close_equity_and_previous_session(monkeypatch):
@@ -119,7 +135,7 @@ ORDER = OrderRequest("NVDA", 7, "buy", "tm-x")
 def test_an_order_post_is_never_resent(monkeypatch, status):
     broker, calls = sdk_adapter(monkeypatch, status)
     with pytest.raises(APIError):
-        broker.submit_market_on_close(ORDER)
+        broker.submit_market_order(ORDER)
     assert [method for method, _ in calls] == ["POST"]
 
 
@@ -130,7 +146,7 @@ def test_reads_are_still_retried_after_a_gateway_timeout(monkeypatch):
     assert [method for method, _ in calls] == ["GET"] * 4
 
 
-@pytest.mark.parametrize("call", [lambda b: b.submit_market_on_close(ORDER), lambda b: b.positions()])
+@pytest.mark.parametrize("call", [lambda b: b.submit_market_order(ORDER), lambda b: b.positions()])
 def test_every_request_has_a_timeout(monkeypatch, call):
     broker, calls = sdk_adapter(monkeypatch, 403)
     with pytest.raises(APIError):
@@ -149,7 +165,7 @@ def test_an_order_that_times_out_is_sent_once(monkeypatch):
     monkeypatch.setenv("ALPACA_API_KEY", "test-key")
     monkeypatch.setenv("ALPACA_SECRET_KEY", "test-secret")
     with pytest.raises(requests.exceptions.ReadTimeout):
-        AlpacaPaperBroker().submit_market_on_close(ORDER)
+        AlpacaPaperBroker().submit_market_order(ORDER)
     assert calls == ["POST"]
 
 

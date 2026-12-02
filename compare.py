@@ -33,8 +33,11 @@ from signals import target_weights, targets_from_signal_day
 from trend_live import LIMITS as TREND_LIMITS, LOG_DIR as TREND_LOG_DIR, TARGET_WEIGHT
 from universe import load_universe, symbol_groups, unpriced_members
 
-# New York (hour, minute) in which `can_submit_moc` accepts orders on a full day: open, until 15 minutes before 16:00
-ORDER_WINDOW = ((9, 30), (15, 45))
+# New York (hour, minute) in which `can_submit_order` accepts orders on a full day: from 60 until 15 minutes before 16:00
+ORDER_WINDOW = ((15, 0), (15, 45))
+# Runs before this New York date sent closing orders, which `can_submit_order` accepted all day from the open
+CLOSING_ORDERS_UNTIL = pd.Timestamp("2026-12-02")
+CLOSING_ORDER_WINDOW = ((9, 30), (15, 45))
 Resets = Sequence[tuple[pd.Timestamp, pd.Timestamp]]  # (day logged, day applied) per manual kill-switch reset
 
 
@@ -52,11 +55,12 @@ def event_day(event: dict) -> pd.Timestamp:
 
 
 def can_send_orders(run: dict) -> bool:
-    """True for a `--submit` run started on a weekday while closing orders can be sent."""
-    # shortcut: holidays and early (13:00) closes are not known here, and a run that then aborted still counts, so a
-    # reset can be dated too early; check the reset days the report prints, add a calendar if one is ever wrong.
+    """True for a `--submit` run started on a weekday while orders could be sent (the window in force on that day)."""
+    # shortcut: holidays and early (13:00) closes are not known here (a send at 12:00-12:45 on an early-close day is
+    # missed), and a run that then aborted still counts, so a reset can be dated too early or too late; check the reset days the report prints, add a calendar if one is ever wrong.
     t = pd.Timestamp(run["ts"]).tz_convert(ET)
-    return run["mode"] == "submit" and t.weekday() < 5 and ORDER_WINDOW[0] <= (t.hour, t.minute) < ORDER_WINDOW[1]
+    start, end = CLOSING_ORDER_WINDOW if t.tz_localize(None).normalize() < CLOSING_ORDERS_UNTIL else ORDER_WINDOW
+    return run["mode"] == "submit" and t.weekday() < 5 and start <= (t.hour, t.minute) < end
 
 
 def reset_days(events: list[dict]) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
