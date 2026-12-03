@@ -126,8 +126,8 @@ momentum and QQQ-trend paper runners keep running as a test of the execution plu
 
 1. Done 2026-12-03: research standard agreed with the user (below; in full in `DECISIONS.md`).
 2. **Wider universe and data, free first.** Started 2026-12-03: `us_universe.py` (listings, OHLCV cache, liquidity
-   floor); `factors.py` (Ken French factors and the alpha regression). Still to do: EDGAR data with idea 1. All US-listed common
-   stocks above a liquidity floor, not only Nasdaq-100 tech. Free sources: SEC EDGAR (filings, Form 4 insider
+   floor); `factors.py` (Ken French factors and the alpha regression). Still to do: EDGAR data with idea 1.
+   All US-listed common stocks above a liquidity floor, not only Nasdaq-100 tech. Free sources: SEC EDGAR (filings, Form 4 insider
    trades, XBRL financials, earnings dates), yfinance (prices; no delisted names), Ken French's data library (factor
    returns). Paid data (the user, 2026-12-03): not before a few months from now, up to $50/month, and only once a
    free source is shown to be the binding gap; the main candidate is price history that includes delisted companies
@@ -159,7 +159,7 @@ are set up on the user's Mac. First paper orders were sent on 2026-12-01 (8 mome
 orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
 expired at the close. On 2026-12-02 all 8 momentum buys, sent as DAY orders, filled in full.
 Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-548 tests pass.
+550 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).
@@ -190,6 +190,11 @@ Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit n
   record the month. The trend runner and kill-switch liquidations are unchanged. The Mac's checkout was pulled to it on
   2026-12-03. Covered by tests only: no sell has run against Alpaca, and how fast a paper day sell fills is unmeasured.
   See `RUNBOOK.md`, "Failed or unfilled orders".
+- 2026-12-03: PRs #36-#40 merged (income-plan goal, trading style, research standard, `us_universe.py`, folder
+  path). The folder was rebuilt at `~/Desktop/Claude-Trader` from GitHub after another agent deleted the old one;
+  `logs/` and `state/` were restored from a copy (last written 2026-12-02). Full OHLCV cache downloaded: 4,999 of
+  5,002 symbols since 2008 (1,246 pass the liquidity floor in mid-2009, 3,003 now). Other agents work only in their
+  own `~/Desktop/*-Trader` folders.
 
 Key results (costs on, PIT universe, 2014-02-03..2026-11-25, final closes, recomputed 2026-11-26; numbers and
 reasoning in `DECISIONS.md`):
@@ -228,9 +233,9 @@ Working conventions (how this project has been run):
 - Before a new experiment follow the checklist at the top of `DECISIONS.md` and add it to the variants ledger.
 
 Next:
-- Research (direction changed 2026-12-03, see Roadmap): research standard agreed (in `DECISIONS.md`); next is
-  Roadmap item 2 (wider universe, free data first). Data: free only for now; paid (up to $50/month) in a few months
-  at the earliest.
+- Research (direction changed 2026-12-03, see Roadmap): research standard agreed (in `DECISIONS.md`); Roadmap
+  item 2 continues: factor returns and the alpha regression are in `factors.py`; next is EDGAR data with idea 1.
+  Data: free only for now; paid (up to $50/month) in a few months at the earliest.
 - Each trading day dry run both runners inside 15:00-15:35 ET (22:00-22:35 on the Mac's clock; see `RUNBOOK.md`);
   `--submit` only when a dry run plans orders and the user chooses to (the user runs it). Run
   `python compare.py --strategy both` from 2026-12-03 (the 12-02 fills need that day's close), then weekly.
