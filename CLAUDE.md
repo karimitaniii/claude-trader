@@ -4,6 +4,13 @@ Goal (the user, 2026-12-03): an income plan, not a learning project. Find a real
 trade it. QQQ buy-and-hold is the default: a strategy gets money only if it beats QQQ after realistic costs, out of
 sample, under the research standard below. If nothing passes, QQQ is the answer.
 
+Style (agreed with the user, 2026-12-03): automated, rule-based trades that hold for days to weeks, set off by
+company events (earnings, insider filings, index changes) or short-term price moves. Fundamentals and financial
+statements are inputs to those events. Orders go out through the broker API, one batch a day at most (kill-switch
+liquidations excepted); no one types orders into a broker app. Out of scope: intraday and high-frequency trading
+(a speed race against firms with servers inside the exchanges) and 5-10-year judgement-based investing (too few
+decisions to test, results take years).
+
 A deterministic algorithmic core makes all trading decisions; an LLM (added last) only produces structured features
 or veto flags. The first strategy (12-1 momentum on Nasdaq-100 tech, a textbook 1993 factor) showed no edge beyond
 extra QQQ exposure (alpha t=0.33, beta 1.43). Its code is kept as the research and execution base; the files below
