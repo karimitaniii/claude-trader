@@ -59,7 +59,8 @@ def test_parse_strips_padded_column_names():
 
 
 def test_parse_stops_at_the_first_table():
-    two_tables = FF5_TEXT.replace("Copyright", ",Mkt-RF,SMB,HML,RMW,CMA,RF\r\n  2025,  13.30, -9.31, 8.71, -10.85, -5.33, 4.25\r\nCopyright")
+    annual = ",Mkt-RF,SMB,HML,RMW,CMA,RF\r\n  2025,  13.30, -9.31, 8.71, -10.85, -5.33, 4.25\r\n"
+    two_tables = FF5_TEXT.replace("Copyright", annual + "Copyright")
     assert len(fx.parse_french_daily(two_tables, fx.FF5_COLUMNS)) == 3
 
 
@@ -96,11 +97,17 @@ def test_parse_rejects_repeated_dates():
         fx.parse_french_daily(text, fx.FF5_COLUMNS)
 
 
-def test_load_joins_both_files_on_five_factor_dates_and_caches(tmp_path, monkeypatch):
+def use_fake_files(tmp_path, monkeypatch, mom_text: str = MOM_TEXT) -> list[str]:
     calls: list[str] = []
     monkeypatch.setattr(fx, "CACHE_DIR", tmp_path)
     monkeypatch.setattr(fx, "FACTORS_FILE", tmp_path / "f.csv")
-    monkeypatch.setattr(fx.urllib.request, "urlopen", fake_urlopen({fx.FF5_DAILY: FF5_TEXT, fx.MOM_DAILY: MOM_TEXT}, calls))
+    texts = {fx.FF5_DAILY: FF5_TEXT, fx.MOM_DAILY: mom_text}
+    monkeypatch.setattr(fx.urllib.request, "urlopen", fake_urlopen(texts, calls))
+    return calls
+
+
+def test_load_joins_both_files_on_five_factor_dates_and_caches(tmp_path, monkeypatch):
+    calls = use_fake_files(tmp_path, monkeypatch)
 
     first = fx.load_factors()
     assert list(first.columns) == fx.FF5_COLUMNS + fx.MOM_COLUMNS
@@ -117,13 +124,25 @@ def test_load_joins_both_files_on_five_factor_dates_and_caches(tmp_path, monkeyp
 
 
 def test_load_rejects_momentum_missing_a_five_factor_date(tmp_path, monkeypatch):
-    monkeypatch.setattr(fx, "CACHE_DIR", tmp_path)
-    monkeypatch.setattr(fx, "FACTORS_FILE", tmp_path / "f.csv")
-    short_mom = MOM_TEXT.replace("19871020,   0.20\r\n", "")
-    monkeypatch.setattr(fx.urllib.request, "urlopen", fake_urlopen({fx.FF5_DAILY: FF5_TEXT, fx.MOM_DAILY: short_mom}, []))
+    use_fake_files(tmp_path, monkeypatch, mom_text=MOM_TEXT.replace("19871020,   0.20\r\n", ""))
     with pytest.raises(ValueError, match="1987-10-20"):
         fx.load_factors()
     assert not (tmp_path / "f.csv").exists()
+
+
+def test_load_keeps_the_old_cache_when_the_write_fails(tmp_path, monkeypatch):
+    use_fake_files(tmp_path, monkeypatch)
+    old = fx.load_factors()
+
+    def failing_write(self, path, *args, **kwargs):
+        open(path, "w").write("cut short")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(pd.DataFrame, "to_csv", failing_write)
+    with pytest.raises(KeyboardInterrupt):
+        fx.load_factors(refresh=True)
+    monkeypatch.undo()
+    monkeypatch.setattr(fx, "FACTORS_FILE", tmp_path / "f.csv")
+    pd.testing.assert_frame_equal(fx.load_factors(), old, check_freq=False)
 
 
 def test_load_rejects_a_zip_without_exactly_one_csv(tmp_path, monkeypatch):
@@ -205,6 +224,12 @@ def test_alpha_regression_rejects_missing_values():
     strategy.iloc[10] = np.nan
     with pytest.raises(ValueError, match="strategy"):
         fx.alpha_regression(strategy, qqq, rf, factors)
+
+
+def test_alpha_regression_rejects_repeated_dates():
+    strategy, qqq, rf, factors = synthetic(500, alpha_daily=0.0)
+    with pytest.raises(ValueError, match="strategy_returns has repeated dates"):
+        fx.alpha_regression(pd.concat([strategy, strategy.iloc[:1]]), qqq, rf, factors)
 
 
 def test_alpha_regression_rejects_too_few_dates():

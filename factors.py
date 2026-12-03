@@ -10,6 +10,7 @@ factors; t-stats from Newey-West standard errors. Research only: nothing in live
 from __future__ import annotations
 
 import io
+import os
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -80,7 +81,9 @@ def load_factors(refresh: bool = False) -> pd.DataFrame:
         raise ValueError(f"momentum file lacks {len(missing)} five-factor dates, first {missing[0].date()}")
     factors = ff5.join(mom)
     CACHE_DIR.mkdir(exist_ok=True)
-    factors.to_csv(FACTORS_FILE)
+    tmp = FACTORS_FILE.with_suffix(".tmp")
+    factors.to_csv(tmp)
+    os.replace(tmp, FACTORS_FILE)  # atomic: an interrupted write never leaves a cut-short cache
     return factors
 
 
@@ -121,9 +124,14 @@ def alpha_regression(strategy_returns: pd.Series, qqq_returns: pd.Series, rf: pd
                      lags: int | None = None) -> AlphaFit:
     """OLS of (strategy - rf) on (QQQ - rf) and the six French factors; Newey-West t-stats.
 
-    All inputs are daily simple returns as decimals (rf: the 13w T-bill as a daily rate, `data.load_risk_free`).
-    Only dates present in every input are used. Raises on missing values in those dates or too few of them.
-    `lags` defaults to newey_west_lags(n_obs)."""
+    All inputs are daily simple returns as decimals (rf: the 13w T-bill as a daily rate, `data.load_risk_free`;
+    ^IRX misses some trading days, so reindex and forward-fill it onto the return dates first).
+    Only dates present in every input are used. Raises on repeated dates, missing values in the shared dates or too
+    few of them. `lags` defaults to newey_west_lags(n_obs)."""
+    for name, obj in {"strategy_returns": strategy_returns, "qqq_returns": qqq_returns, "rf": rf,
+                      "factors": factors}.items():
+        if obj.index.has_duplicates:
+            raise ValueError(f"{name} has repeated dates")
     frame = pd.concat({"strategy": strategy_returns, "QQQ": qqq_returns, "rf": rf}, axis=1, join="inner")
     frame = frame.join(factors[REGRESSORS[1:]], how="inner")
     if frame.isna().any().any():
