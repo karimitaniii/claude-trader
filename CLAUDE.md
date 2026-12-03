@@ -110,17 +110,14 @@ Current files:
 Done: backtest, walk-forward, point-in-time universe, risk layer, Alpaca paper execution with full logging. The
 momentum and QQQ-trend paper runners keep running as a test of the execution plumbing, not of edge.
 
-1. **Agree the research standard** (below) with the user before any new test. Nothing is backtested until it is
-   agreed and written into `DECISIONS.md`.
+1. Done 2026-12-03: research standard agreed with the user (below; in full in `DECISIONS.md`).
 2. **Wider universe and data, free first.** All US-listed common stocks above a liquidity floor, not only Nasdaq-100
    tech. Free sources: SEC EDGAR (filings, Form 4 insider trades, XBRL financials, earnings dates), yfinance
    (prices; no delisted names), Ken French's data library (factor returns). Paid data (the user, 2026-12-03): not
    before a few months from now, up to $50/month, and only once a free source is shown to be the binding gap; the
    main candidate is price history that includes delisted companies (survivorship-free). Prices and vendors
    unchecked.
-3. **Cost model by liquidity.** Replace the flat 5 bps fees + 5 bps slippage for anything outside large caps: half
-   the bid-ask spread per trade, market impact that grows with order size versus daily volume, borrow fees for any
-   short, SEC/FINRA fees on sells. Cap each position at a small share of average daily dollar volume.
+3. **Cost model by liquidity**, as set in the research standard (spread, impact, borrow, fees; volume cap).
 4. **Ideas, one at a time, in this order**, each first as a research script in `analysis/`:
    1. Post-earnings announcement drift in small and mid caps.
    2. Insider buying (Form 4), especially several insiders buying at the same small company.
@@ -131,19 +128,14 @@ momentum and QQQ-trend paper runners keep running as a test of the execution plu
 5. Later: LLM feature layer (earnings transcripts, 10-K/10-Q, 8-K) under the same standard. Log LLM outputs live to
    avoid training-data look-ahead bias in evaluation.
 
-## Research standard (DRAFT: to agree with the user; not in force yet)
+## Research standard (agreed with the user 2026-12-03)
 
-Extends the checklist at the top of `DECISIONS.md`. Values marked TBD are to be decided together, before testing.
-- **What counts as an edge:** return above QQQ and above known factors (market, size, value, momentum) after the
-  liquidity cost model, with alpha t > 3 (TBD).
-- **Before running:** hypothesis, the economic reason it should work, who is on the other side of the trade and why
-  big funds leave it, the parameters and the adoption rule.
-- **Locked holdout:** the most recent years of data (period TBD) are touched once per idea, at the end.
-- **Number of tries counts:** every variant goes in the ledger; report a deflated Sharpe ratio (adjusted for the
-  number of variants tried), not only the best result.
-- **Capacity:** results hold at the planned account size without positions above the volume cap.
-- **Paper before money:** a strategy that passes paper-trades for a pre-set period (TBD) and its live results are
-  compared with the backtest (`compare.py` pattern).
+In full in `DECISIONS.md`, "Research standard for new ideas"; changing a value needs the user's OK. In short: alpha
+after costs over QQQ plus the Fama-French five factors and momentum; development data 2009-2022, holdout 2023 on,
+opened once per idea; pass on development with alpha t >= 3, >= 3% a year, deflated Sharpe >= 0.95, 200+ trades,
+2 of 3 sub-periods and double costs; pass on the holdout with alpha t >= 2; at most 20 variants per idea; costs from
+spread, impact, borrow and fees; price >= $5, $1M+ daily dollar volume, capacity tested at $10k; a pass on free data
+is provisional until re-tested with delisted companies; paper-trade 3 months and 50 trades before any real money.
 
 ## Status (2026-12-03)
 
@@ -220,7 +212,7 @@ Working conventions (how this project has been run):
 - Before a new experiment follow the checklist at the top of `DECISIONS.md` and add it to the variants ledger.
 
 Next:
-- Research (direction changed 2026-12-03, see Roadmap): agree the draft research standard with the user, then
+- Research (direction changed 2026-12-03, see Roadmap): research standard agreed (in `DECISIONS.md`); next is
   Roadmap item 2 (wider universe, free data first). Data: free only for now; paid (up to $50/month) in a few months
   at the earliest.
 - Each trading day dry run both runners inside 15:00-15:35 ET (22:00-22:35 on the Mac's clock; see `RUNBOOK.md`);
