@@ -37,7 +37,7 @@ Run these from the repo. Use one terminal window for the whole sequence.
 1. Go to the repo and activate the virtualenv:
 
 ```bash
-cd ~/Desktop/Claude\ Trader
+cd ~/Desktop/Claude-Trader
 source .venv/bin/activate
 ```
 
