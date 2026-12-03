@@ -95,3 +95,23 @@ def test_buy_below_orders_and_returns_ignore_prices_from_the_decision_day_onward
         crashed_r = mix_returns(crashed, rf, ~trend_ok(crashed, window), cost=0.0)
         assert crashed_r.iloc[t] == pytest.approx(base_r.iloc[t])
         assert trend_ok(bench, window).iloc[t - 1] and not trend_ok(crashed, window).iloc[t - 1]  # negative control
+
+
+def test_liquidity_mask_through_day_t_ignores_data_after_t():
+    from us_universe import MIN_DOLLAR_VOLUME_USD, liquid_mask
+
+    rng = np.random.default_rng(11)
+    n = 120
+    idx = pd.bdate_range("2023-01-02", periods=n)
+    price = pd.DataFrame(rng.uniform(4.0, 8.0, (n, 3)), index=idx, columns=list("ABC"))
+    dollar_volume = pd.DataFrame(rng.uniform(0.5, 2.0, (n, 3)) * MIN_DOLLAR_VOLUME_USD, index=idx, columns=price.columns)
+    base = liquid_mask(price, dollar_volume)
+    for t in (30, 61, 99):
+        shocked_price, shocked_volume = price.copy(), dollar_volume.copy()
+        shocked_price.iloc[t + 1:] = 1.0                  # everything after day t collapses
+        shocked_volume.iloc[t + 1:] = 0.0
+        pd.testing.assert_frame_equal(base.iloc[: t + 1], liquid_mask(shocked_price, shocked_volume).iloc[: t + 1])
+        # negative control: the same shock from day t itself does change day t
+        shocked_price.iloc[t] = 1.0
+        assert not liquid_mask(shocked_price, shocked_volume).iloc[t].any()
+        assert base.iloc[t].any()
