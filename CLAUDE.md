@@ -78,7 +78,8 @@ Current files:
 - Refresh data: call `load_prices(..., refresh=True)`; refresh membership: `universe.refresh_membership()`
   (bump `SOURCE_COMMIT` first; any new ticker must be classified in `ndx_sector_map.csv` or loading fails)
 - Wider universe: `us_universe.refresh_listings()`, then `us_universe.download_ohlcv(load_listings()["symbol"])`
-  (about 15 minutes for ~5,000 symbols; resumable; `refresh=True` re-downloads everything)
+  (28 minutes for 5,002 symbols on 2026-12-03, 356 MB, 3 with no data; resumable; `refresh=True` re-downloads
+  everything). Loading the whole cache with `load_liquidity_inputs` takes about a minute
 
 ## Non-negotiable rules
 
