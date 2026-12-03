@@ -78,7 +78,8 @@ Current files:
 - Refresh data: call `load_prices(..., refresh=True)`; refresh membership: `universe.refresh_membership()`
   (bump `SOURCE_COMMIT` first; any new ticker must be classified in `ndx_sector_map.csv` or loading fails)
 - Wider universe: `us_universe.refresh_listings()`, then `us_universe.download_ohlcv(load_listings()["symbol"])`
-  (about 15 minutes for ~5,000 symbols; resumable; `refresh=True` re-downloads everything)
+  (28 minutes for 5,002 symbols on 2026-12-03, 356 MB, 3 with no data; resumable; `refresh=True` re-downloads
+  everything). Loading the whole cache with `load_liquidity_inputs` takes about a minute
 
 ## Non-negotiable rules
 
@@ -207,8 +208,9 @@ Paper trading setup (done 2026-11-25):
 - Two Alpaca paper accounts, because an account holds one set of positions and one equity (strategies cannot share
   one): momentum via `live.py` (`ALPACA_API_KEY/SECRET_KEY`), QQQ trend via `trend_live.py`
   (`ALPACA_TREND_API_KEY/SECRET_KEY`). The account numbers differ (verified).
-- The user's Mac: repo at `~/Desktop/Claude Trader`, `.venv` (Python 3.11.9), keys and account numbers in
-  `~/.alpaca_paper_env` (outside the repo, chmod 600; never read or print it). Before each run:
+- The user's Mac: repo at `~/Desktop/Claude-Trader` (rebuilt there from GitHub on 2026-12-03 after the old
+  `~/Desktop/Claude Trader` was deleted; `logs/` and `state/` restored from a copy), `.venv` (Python 3.11.9), keys and
+  account numbers in `~/.alpaca_paper_env` (outside the repo, chmod 600; never read or print it). Before each run:
   `source .venv/bin/activate && source ~/.alpaca_paper_env`. Cloud sessions
   cannot see the Mac (no keys, no files, the folder is not offered to cloud sessions): the user runs the runners
   and pastes output with key values removed. Give macOS zsh commands, each in its own code block.
