@@ -76,7 +76,7 @@ def load_raw_closes(tickers, start) -> pd.DataFrame:
     return finished_bars(undo_later_splits(raw["Close"], raw["Stock Splits"]))
 
 
-def undo_later_splits(close: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
+def undo_later_splits(close: pd.DataFrame | pd.Series, splits: pd.DataFrame | pd.Series) -> pd.DataFrame | pd.Series:
     """Price as traded from Yahoo's split-adjusted close: multiply each day by every split that came after it.
 
     `splits` holds the split ratio on its effective date (4.0 for 4:1) and 0 or NaN elsewhere.

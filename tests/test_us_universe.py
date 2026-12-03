@@ -195,14 +195,28 @@ def test_liquidity_inputs_use_prices_as_traded(tmp_path, monkeypatch):
     assert dollar_volume["A"].tolist() == [3000.0] * 3     # split-adjusted close x split-adjusted volume
 
 
-def test_liquidity_inputs_refuse_symbols_whose_cache_ends_early(tmp_path, monkeypatch):
-    long_idx = pd.bdate_range("2024-01-01", periods=30)
-    frames = {"A": ohlcv_frame(long_idx), "B": ohlcv_frame(long_idx[:10])}   # B downloaded weeks earlier
+def test_liquidity_inputs_refuse_symbols_downloaded_on_an_earlier_day(tmp_path, monkeypatch):
+    idx = pd.bdate_range("2024-01-01", periods=30)
+    monkeypatch.setattr(uu, "OHLCV_DIR", tmp_path)
+    monkeypatch.setattr(uu.yf, "download", fake_yf({"A": ohlcv_frame(idx), "B": ohlcv_frame(idx)}, []))
+    monkeypatch.setattr(uu, "_today", lambda: "2024-02-01")
+    uu.download_ohlcv(["B"], start="2024-01-01", pause_seconds=0)
+    monkeypatch.setattr(uu, "_today", lambda: "2024-02-12")            # A added 11 days later
+    uu.download_ohlcv(["A"], start="2024-01-01", pause_seconds=0)
+    with pytest.raises(ValueError, match="earlier day"):
+        uu.load_liquidity_inputs(["A", "B"], start="2024-01-01")
+    uu.download_ohlcv(["A", "B"], start="2024-01-01", refresh=True, pause_seconds=0)
+    uu.load_liquidity_inputs(["A", "B"], start="2024-01-01")         # one download again: accepted
+
+
+def test_liquidity_inputs_accept_a_halted_stock_whose_prices_stop_early(tmp_path, monkeypatch):
+    idx = pd.bdate_range("2024-01-01", periods=30)
+    frames = {"A": ohlcv_frame(idx), "HALT": ohlcv_frame(idx[:10])}   # halted after day 10, same download
     monkeypatch.setattr(uu, "OHLCV_DIR", tmp_path)
     monkeypatch.setattr(uu.yf, "download", fake_yf(frames, []))
-    uu.download_ohlcv(["A", "B"], start="2024-01-01", batch_size=1, pause_seconds=0)
-    with pytest.raises(ValueError, match="end early"):
-        uu.load_liquidity_inputs(["A", "B"], start="2024-01-01")
+    uu.download_ohlcv(["A", "HALT"], start="2024-01-01", pause_seconds=0)
+    price, _ = uu.load_liquidity_inputs(["A", "HALT"], start="2024-01-01")
+    assert price["HALT"].iloc[10:].isna().all()
 
 
 def test_refreshing_some_symbols_keeps_other_known_missing_ones(tmp_path, monkeypatch):
@@ -223,3 +237,27 @@ def test_flat_columns_for_several_symbols_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(uu.yf, "download", lambda *a, **k: ohlcv_frame(idx))
     with pytest.raises(ValueError, match="flat columns"):
         uu.download_ohlcv(["A", "B"], start="2024-01-01", pause_seconds=0)
+
+
+def test_a_split_dated_today_still_restores_earlier_prices_as_traded(tmp_path, monkeypatch):
+    today = pd.Timestamp.now(tz="America/New_York").normalize().tz_localize(None)
+    idx = pd.DatetimeIndex([today - pd.Timedelta(days=2), today - pd.Timedelta(days=1), today])
+    frame = ohlcv_frame(idx, close=3.0)
+    frame["Stock Splits"] = [0.0, 0.0, 2.0]          # 2:1 today: Yahoo already halved the earlier closes
+    monkeypatch.setattr(uu, "OHLCV_DIR", tmp_path)
+    monkeypatch.setattr(uu.yf, "download", fake_yf({"A": frame}, []))
+    uu.download_ohlcv(["A"], start="2024-01-01", pause_seconds=0)
+    price, _ = uu.load_liquidity_inputs(["A"], start="2024-01-01")
+    assert price["A"].tolist() == [6.0, 6.0]          # today's row is dropped, its split is not
+
+
+def test_a_resumed_download_refetches_a_file_without_a_download_date(tmp_path, monkeypatch):
+    idx = pd.bdate_range("2024-01-01", periods=5)
+    calls = []
+    monkeypatch.setattr(uu, "OHLCV_DIR", tmp_path)
+    monkeypatch.setattr(uu.yf, "download", fake_yf({"A": ohlcv_frame(idx)}, calls))
+    uu.download_ohlcv(["A"], start="2024-01-01", pause_seconds=0)
+    (tmp_path / "from_2024-01-01" / uu.DOWNLOADED_FILE_NAME).unlink()   # run cut off before the date was saved
+    uu.download_ohlcv(["A"], start="2024-01-01", pause_seconds=0)
+    assert len(calls) == 2
+    uu.load_liquidity_inputs(["A"], start="2024-01-01")
