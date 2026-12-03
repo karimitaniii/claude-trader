@@ -10,6 +10,7 @@ Pipeline: data -> signal -> risk layer -> orders -> logging -> live vs backtest 
 claude-trader/
 ├── data.py          # yfinance price cache (keyed by ticker set), 13w T-bill rate
 ├── universe.py      # point-in-time Nasdaq-100 tech-like membership
+├── us_universe.py   # research universe: today's US common stocks, OHLCV cache, liquidity floor
 ├── signals.py       # 12-1 momentum -> monthly top-8 equal weights (no look-ahead)
 ├── risk.py          # position/semis caps, sell-off rule, hard-stop drawdown kill switch
 ├── backtest.py      # vectorbt backtest vs equal-weight universe and QQQ, costs always on

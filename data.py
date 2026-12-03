@@ -73,9 +73,17 @@ def load_raw_closes(tickers, start) -> pd.DataFrame:
     raw = yf.download(sorted(set(tickers)), start=start, auto_adjust=False, actions=True, progress=False)
     if "Stock Splits" not in raw:  # every symbol failed: the caller reports the fills that have no close
         return pd.DataFrame()
-    splits = raw["Stock Splits"].fillna(0).replace(0, 1)
-    later = splits[::-1].cumprod()[::-1].shift(-1, fill_value=1)  # Yahoo's close is split-adjusted: undo later splits
-    return finished_bars(raw["Close"] * later)
+    return finished_bars(undo_later_splits(raw["Close"], raw["Stock Splits"]))
+
+
+def undo_later_splits(close: pd.DataFrame | pd.Series, splits: pd.DataFrame | pd.Series) -> pd.DataFrame | pd.Series:
+    """Price as traded from Yahoo's split-adjusted close: multiply each day by every split that came after it.
+
+    `splits` holds the split ratio on its effective date (4.0 for 4:1) and 0 or NaN elsewhere.
+    """
+    ratio = splits.fillna(0).replace(0, 1)
+    later = ratio[::-1].cumprod()[::-1].shift(-1, fill_value=1)
+    return close * later
 
 
 def load_risk_free(start: str = "2013-01-01", end=None, refresh: bool = False) -> pd.Series:

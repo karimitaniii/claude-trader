@@ -56,6 +56,10 @@ Current files:
                  holdings by group, today's picks -> `report/*.png` (`python report.py`)
 - `analysis/`    reproducible research scripts (`python -m analysis.edge_test|vol_scaling|earnings|universe_compare|qqq_trend|distribution|cost_stress|buy_below`);
                  research only, nothing in live trading imports them
+- `us_universe.py` research universe beyond the Nasdaq-100: today's US-listed common stocks (Nasdaq Trader symbol
+                 directory -> `universe_data/us_listings.csv`), daily OHLCV per symbol (yfinance ->
+                 `data_cache/ohlcv/from_<start>/<SYMBOL>.csv.gz`), and the research standard's liquidity floor
+                 (`liquid_mask`: price as traded >= $5, 20-day mean dollar volume >= $1M). Research only
 - `tests/`       pytest: no look-ahead, weights, excess Sharpe, fold/selection/stitching logic
 
 ## Commands
@@ -73,6 +77,8 @@ Current files:
 - Parameter plateau heat map: `python -m analysis.param_plateau` (writes `report/param_plateau_pit.png`)
 - Refresh data: call `load_prices(..., refresh=True)`; refresh membership: `universe.refresh_membership()`
   (bump `SOURCE_COMMIT` first; any new ticker must be classified in `ndx_sector_map.csv` or loading fails)
+- Wider universe: `us_universe.refresh_listings()`, then `us_universe.download_ohlcv(load_listings()["symbol"])`
+  (about 15 minutes for ~5,000 symbols; resumable; `refresh=True` re-downloads everything)
 
 ## Non-negotiable rules
 
@@ -90,6 +96,9 @@ Current files:
 
 ## Known limitations (fix before trusting results)
 
+- The wider universe (`us_universe.py`) is today's listings only: companies delisted or acquired since are missing,
+  so early years hold only survivors (in a 43-name sample on 2026-12-03, 13 had prices back to 2008 and 16% passed
+  the liquidity floor in mid-2009 vs 60% now). Results on it are provisional (research standard item 9).
 - Universe is now point-in-time Nasdaq-100 tech-like members, but with free data: yfinance has no prices
   for acquired/delisted names (XLNX, CTXS, ANSS, SPLK, MXIM, ...), so ~10% of tech member-days are
   untradable and excluded. The tech/non-tech sector map is hand-made (not point-in-time GICS).
@@ -111,12 +120,13 @@ Done: backtest, walk-forward, point-in-time universe, risk layer, Alpaca paper e
 momentum and QQQ-trend paper runners keep running as a test of the execution plumbing, not of edge.
 
 1. Done 2026-12-03: research standard agreed with the user (below; in full in `DECISIONS.md`).
-2. **Wider universe and data, free first.** All US-listed common stocks above a liquidity floor, not only Nasdaq-100
-   tech. Free sources: SEC EDGAR (filings, Form 4 insider trades, XBRL financials, earnings dates), yfinance
-   (prices; no delisted names), Ken French's data library (factor returns). Paid data (the user, 2026-12-03): not
-   before a few months from now, up to $50/month, and only once a free source is shown to be the binding gap; the
-   main candidate is price history that includes delisted companies (survivorship-free). Prices and vendors
-   unchecked.
+2. **Wider universe and data, free first.** Started 2026-12-03: `us_universe.py` (listings, OHLCV cache, liquidity
+   floor). Still to do: factor returns from Ken French's library, then EDGAR data with idea 1. All US-listed common
+   stocks above a liquidity floor, not only Nasdaq-100 tech. Free sources: SEC EDGAR (filings, Form 4 insider
+   trades, XBRL financials, earnings dates), yfinance (prices; no delisted names), Ken French's data library (factor
+   returns). Paid data (the user, 2026-12-03): not before a few months from now, up to $50/month, and only once a
+   free source is shown to be the binding gap; the main candidate is price history that includes delisted companies
+   (survivorship-free). Prices and vendors unchecked.
 3. **Cost model by liquidity**, as set in the research standard (spread, impact, borrow, fees; volume cap).
 4. **Ideas, one at a time, in this order**, each first as a research script in `analysis/`:
    1. Post-earnings announcement drift in small and mid caps.
