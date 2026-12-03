@@ -60,6 +60,10 @@ Current files:
                  directory -> `universe_data/us_listings.csv`), daily OHLCV per symbol (yfinance ->
                  `data_cache/ohlcv/from_<start>/<SYMBOL>.csv.gz`), and the research standard's liquidity floor
                  (`liquid_mask`: price as traded >= $5, 20-day mean dollar volume >= $1M). Research only
+- `factors.py`   Ken French daily US factors (FF5 + momentum, decimals, `data_cache/ff5_mom_daily.csv`; French
+                 publishes a month or two late, `load_factors(refresh=True)` for newer days) and the research
+                 standard's `alpha_regression`: strategy minus 13w T-bill on QQQ excess + FF5 + Mom, Newey-West
+                 t-stats (lags by the Newey-West 1994 rule unless given). Research only
 - `tests/`       pytest: no look-ahead, weights, excess Sharpe, fold/selection/stitching logic
 
 ## Commands
@@ -122,7 +126,7 @@ momentum and QQQ-trend paper runners keep running as a test of the execution plu
 
 1. Done 2026-12-03: research standard agreed with the user (below; in full in `DECISIONS.md`).
 2. **Wider universe and data, free first.** Started 2026-12-03: `us_universe.py` (listings, OHLCV cache, liquidity
-   floor). Still to do: factor returns from Ken French's library, then EDGAR data with idea 1. All US-listed common
+   floor); `factors.py` (Ken French factors and the alpha regression). Still to do: EDGAR data with idea 1. All US-listed common
    stocks above a liquidity floor, not only Nasdaq-100 tech. Free sources: SEC EDGAR (filings, Form 4 insider
    trades, XBRL financials, earnings dates), yfinance (prices; no delisted names), Ken French's data library (factor
    returns). Paid data (the user, 2026-12-03): not before a few months from now, up to $50/month, and only once a
@@ -155,7 +159,7 @@ are set up on the user's Mac. First paper orders were sent on 2026-12-01 (8 mome
 orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
 expired at the close. On 2026-12-02 all 8 momentum buys, sent as DAY orders, filled in full.
 Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-506 tests pass.
+548 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).
