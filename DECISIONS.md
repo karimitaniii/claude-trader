@@ -16,6 +16,44 @@ Adopted 2026-11-25 after the QQQ-trend timing bug and ~80 variants tried (ledger
    after costs out of sample or in paper trading. With this many looks, in-sample t-stats near 2 are expected by
    chance; a common factor-research rule of thumb is t > 3.
 
+## Research standard for new ideas (agreed with the user 2026-12-03)
+
+Applies to every new idea from Roadmap item 4 on (post-earnings drift, insider buying, index changes, short-term
+reversal) and to the LLM layer. It adds to the checklist above; where they differ, this section wins. Changing any
+value below needs the user's OK and a dated note here, written before the test it affects.
+
+1. **Written before running** (in the ledger row): hypothesis, the economic reason it should work, who is on the
+   other side of the trade and why large funds leave it, parameters, and the pass rule below.
+2. **Benchmark and alpha.** Daily returns after all costs, minus the 13w T-bill, regressed on QQQ's excess return plus
+   the Fama-French five factors and momentum (Ken French data library, free). Alpha is the intercept; t-stats use
+   Newey-West standard errors (they allow for returns that are correlated from day to day).
+3. **Data split.** Development data: 2009-01-01 to 2022-12-31. Holdout: 2023-01-01 to the latest data, opened once
+   per idea, after the development result is final and recorded. No change to an idea after its holdout is opened;
+   a changed idea is a new idea with a new ledger row. Agents and the user have seen how markets moved in 2023-2026,
+   so the holdout is only "unopened for this idea", not unseen.
+4. **Pass bar on development data** (all of them):
+   - alpha t >= 3 and alpha >= 3% a year after costs;
+   - deflated Sharpe ratio (adjusted for the number of variants tried for this idea) with probability >= 0.95;
+   - at least 200 trades;
+   - alpha positive in at least 2 of the 3 equal sub-periods;
+   - still positive alpha at double the modelled costs.
+5. **Pass bar on the holdout:** alpha t >= 2 after costs.
+6. **Variant budget:** at most 20 variants per idea, each a row in the ledger. When the budget is spent without a
+   pass, the idea is dropped.
+7. **Costs** (replace the flat 5 + 5 bps for these ideas):
+   - half the bid-ask spread on each trade, estimated from daily highs and lows (Corwin-Schultz), at least 5 bps;
+   - market impact growing with the square root of order size over average daily dollar volume;
+   - borrow fees on shorts, at least 1% a year;
+   - SEC and FINRA fees on sells.
+8. **Universe and size.** Price >= $5 and 20-day average daily dollar volume >= $1M on the signal date. Capacity is
+   tested at a **$10,000** account: each position at most 1% of the stock's 20-day average daily dollar volume and at
+   most 5% of the account.
+9. **Survivorship.** Free price data lacks delisted and acquired companies, so a pass on free data is provisional.
+   Before real money it must pass again on data that includes them (paid, later) or with the bias measured.
+10. **Paper before money.** A strategy that passes paper-trades for at least 3 months and 50 closed trades,
+    whichever comes later. Live return per trade must fall inside the backtest's 95% range, and real fill costs must
+    be no worse than the model. Real money only when the user explicitly says so (CLAUDE.md rule 5).
+
 Data note (2026-11-26): the dated entries below are as written at the time, on price data ending 2026-11-23. Current
 numbers are in "Recompute on data through 2026-11-25" near the end.
 Key results on the 11-23 cut (costs on, PIT universe, 2014+): momentum CAGR 0.244, excess Sharpe 0.72, MaxDD -0.57;
