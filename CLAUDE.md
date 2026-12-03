@@ -107,7 +107,7 @@ Current files:
    improves out-of-sample results over the baseline. Log LLM outputs live to avoid
    training-data look-ahead bias in evaluation.
 
-## Status (2026-12-02)
+## Status (2026-12-03)
 
 Steps 1-5 done; step 6 started: both paper runners are set up on the user's Mac. First paper orders were sent on
 2026-12-01 (8 momentum buys as market-on-close orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
@@ -139,6 +139,11 @@ Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit n
 - PR #33 (2026-12-02): kill-switch state, audit items 9 and 21, both runners: `--reset-kill-switch` is refused unless the switch
   has fired; a damaged state file alerts, exits 1 and is left as it is; a missing one, or one with no saved kill switch and no check date, alerts and the
   run goes on, `--submit` included (a check date with no kill switch counts as damaged). See `RUNBOOK.md`. Covered by tests only, not tried against Alpaca.
+- PR #35 (2026-12-03, merged): audit item 48. A momentum rebalance sends its sells, then waits up to about 2 minutes:
+  buys go out only once all of them show `filled`. Otherwise it alerts, sends no buys, cancels nothing and does not
+  record the month. The trend runner and kill-switch liquidations are unchanged. The Mac's checkout was pulled to it on
+  2026-12-03. Covered by tests only: no sell has run against Alpaca, and how fast a paper day sell fills is unmeasured.
+  See `RUNBOOK.md`, "Failed or unfilled orders".
 
 Key results (costs on, PIT universe, 2014-02-03..2026-11-25, final closes, recomputed 2026-11-26; numbers and
 reasoning in `DECISIONS.md`):

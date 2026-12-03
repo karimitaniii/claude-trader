@@ -6,6 +6,7 @@ against `9e82388`). Those files were removed after this list replaced them; read
 First checked 2026-11-27 against `617ad82`; rechecked 2026-11-30 against `5363fba`. Line numbers are `5363fba`'s,
 except `data.py` and `risk.py` from #26, which moved lines in both. Items 39-43 were added 2026-12-01 against
 `66d972f` (#26) and name functions instead of lines.
+Items 2 and 10 name functions too (changed 2026-12-03), and item 3's line numbers are as of #35.
 Item numbers are kept when an item closes. Items 44-47 come from the 2026-12-01 reviews of the items 4-7 fixes.
 
 ## How it was checked
@@ -57,10 +58,10 @@ less likely case, or wrong numbers. **Low** = small or unlikely. No open item ra
 
 | # | Finding (source) | Where now | Check | Sev | 12-01 |
 |---|---|---|---|---|---|
-| 2 | `--submit` downloads and plans again, then sends with no confirmation, so it can differ from the reviewed dry run (CC missed 2, CX). Printing and the runbook warning exist; nothing binds the two plans | `live.py:290-292, 350-354`, `trend_live.py:125, 148-153`, `RUNBOOK.md:62-64` | C | Medium | Yes |
-| 3 | A month counts as rebalanced when orders are accepted (since item 48's fix: and every sell has filled); later rejected or expired orders are not retried (A2). Manual recovery is documented. Decided 2026-12-01: no automatic retry | `live.py:572-573`, `RUNBOOK.md:313-315` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
+| 2 | `--submit` downloads and plans again, then sends with no confirmation, so it can differ from the reviewed dry run (CC missed 2, CX). Printing and the runbook warning exist; nothing binds the two plans | `live.py` `_run_once`, `submit_all`; `trend_live.py` `_run_once`; `RUNBOOK.md` "Daily steps" step 5 | C | Medium | Yes |
+| 3 | A month counts as rebalanced when orders are accepted (since item 48's fix: and every sell has filled); later rejected or expired orders are not retried (A2). Manual recovery is documented. Decided 2026-12-01: no automatic retry | `live.py:572-573`, `RUNBOOK.md:314-316` | R: 3 rejected, nothing re-sent, month stays recorded | Medium | Yes |
 | 8 | An empty broker calendar passes the freshness check, and a month-end row missing from both the stock and QQQ downloads silently moves the signal day earlier (A31, CX). A day missing from only one download now aborts (#21) | `live.py:183-189, 192-203, 317, 322-330`, `broker.py:90` | R: with 10-30 missing from both, signal day became 10-29, no alert | Low | Yes |
-| 10 | Momentum sizes on the previous close at up to 100% gross, no cash buffer (VS). Already listed as a known item | `live.py:81, 350` | C | Low | Yes, if exposure is near 100% |
+| 10 | Momentum sizes on the previous close at up to 100% gross, no cash buffer (VS). Already listed as a known item | `live.py` `plan_orders`, `_run_once` | C | Low | Yes, if exposure is near 100% |
 
 Manual checks for 12-01 that need no code (CC, CX): dry run on 12-01 and review the picks (a dry run dated 11-30 or
 earlier still uses the 10-30 signal, so it cannot preview them); compare the submit run's `planned_order` and `alert`
