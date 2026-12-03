@@ -1,8 +1,13 @@
-# tech_momentum
+# claude-trader
 
-Hybrid trading agent for US tech stocks: a deterministic algorithmic core makes all
-trading decisions; an LLM (added last) only produces structured features or veto flags.
-This is a learning/engineering project, not an income plan.
+Goal (the user, 2026-12-03): an income plan, not a learning project. Find a real, tested edge in US stocks and
+trade it. QQQ buy-and-hold is the default: a strategy gets money only if it beats QQQ after realistic costs, out of
+sample, under the research standard below. If nothing passes, QQQ is the answer.
+
+A deterministic algorithmic core makes all trading decisions; an LLM (added last) only produces structured features
+or veto flags. The first strategy (12-1 momentum on Nasdaq-100 tech, a textbook 1993 factor) showed no edge beyond
+extra QQQ exposure (alpha t=0.33, beta 1.43). Its code is kept as the research and execution base; the files below
+still describe that strategy.
 
 ## Architecture
 
@@ -35,7 +40,7 @@ Current files:
                  Needs its OWN Alpaca paper account (`ALPACA_TREND_API_KEY/SECRET_KEY`,
                  `ALPACA_TREND_ACCOUNT_NUMBER`, same account check); same kill switch;
                  logs in `logs/trend/`, state in `state/trend_state.json`. Dry run by default, `--submit` sends
-- `compare.py`   step 6: live paper equity vs a shadow backtest of the same config from the first
+- `compare.py`   live paper equity vs a shadow backtest of the same config from the first
                  live trade, fill slippage vs close, failed orders and alerts; covers momentum and the QQQ trend
                  runner (`--strategy momentum|trend|both`), plus both live accounts head to head
 - `walkforward.py` rolling 3y-train / 1y-test walk-forward with a 48-combo parameter sweep, OOS report
@@ -93,24 +98,51 @@ Current files:
   close, so gaps can push a loss past 25%.
 - Earnings gaps: decided to hold through (see Decisions). About 20% of held-name earnings days move >10%.
 
-## Roadmap (in order)
+## Roadmap (in order; direction changed 2026-12-03)
 
-1. Run `backtest.py` end to end, fix any environment or API issues, confirm the outputs are sane.
-2. Add walk-forward validation (rolling train/test windows) and a small parameter sweep
-   with out-of-sample reporting; avoid picking parameters on the full sample.
-3. Point-in-time universe.
-4. Risk layer module with unit tests (caps, drawdown kill switch, cash rule on sector sell-offs).
-5. Alpaca paper-trading execution (daily/weekly rebalance), with full logging of signals,
-   orders, fills, errors, and alerts.
-6. Paper trade for weeks to months; compare live paper results to backtest expectations.
-7. Only then: LLM feature layer (earnings transcripts, 10-K/10-Q, 8-K). Keep it only if it
-   improves out-of-sample results over the baseline. Log LLM outputs live to avoid
-   training-data look-ahead bias in evaluation.
+Done: backtest, walk-forward, point-in-time universe, risk layer, Alpaca paper execution with full logging. The
+momentum and QQQ-trend paper runners keep running as a test of the execution plumbing, not of edge.
+
+1. **Agree the research standard** (below) with the user before any new test. Nothing is backtested until it is
+   agreed and written into `DECISIONS.md`.
+2. **Wider universe and data, free first.** All US-listed common stocks above a liquidity floor, not only Nasdaq-100
+   tech. Free sources: SEC EDGAR (filings, Form 4 insider trades, XBRL financials, earnings dates), yfinance
+   (prices; no delisted names), Ken French's data library (factor returns). Paid data (the user, 2026-12-03): not
+   before a few months from now, up to $50/month, and only once a free source is shown to be the binding gap; the
+   main candidate is price history that includes delisted companies (survivorship-free). Prices and vendors
+   unchecked.
+3. **Cost model by liquidity.** Replace the flat 5 bps fees + 5 bps slippage for anything outside large caps: half
+   the bid-ask spread per trade, market impact that grows with order size versus daily volume, borrow fees for any
+   short, SEC/FINRA fees on sells. Cap each position at a small share of average daily dollar volume.
+4. **Ideas, one at a time, in this order**, each first as a research script in `analysis/`:
+   1. Post-earnings announcement drift in small and mid caps.
+   2. Insider buying (Form 4), especially several insiders buying at the same small company.
+   3. Index addition and deletion effects.
+   4. Short-term reversal in less liquid names.
+   Each one passes the research standard before it gets a paper runner, and paper trading before any real money.
+   Real money only when the user explicitly says so (non-negotiable rule 5).
+5. Later: LLM feature layer (earnings transcripts, 10-K/10-Q, 8-K) under the same standard. Log LLM outputs live to
+   avoid training-data look-ahead bias in evaluation.
+
+## Research standard (DRAFT: to agree with the user; not in force yet)
+
+Extends the checklist at the top of `DECISIONS.md`. Values marked TBD are to be decided together, before testing.
+- **What counts as an edge:** return above QQQ and above known factors (market, size, value, momentum) after the
+  liquidity cost model, with alpha t > 3 (TBD).
+- **Before running:** hypothesis, the economic reason it should work, who is on the other side of the trade and why
+  big funds leave it, the parameters and the adoption rule.
+- **Locked holdout:** the most recent years of data (period TBD) are touched once per idea, at the end.
+- **Number of tries counts:** every variant goes in the ledger; report a deflated Sharpe ratio (adjusted for the
+  number of variants tried), not only the best result.
+- **Capacity:** results hold at the planned account size without positions above the volume cap.
+- **Paper before money:** a strategy that passes paper-trades for a pre-set period (TBD) and its live results are
+  compared with the backtest (`compare.py` pattern).
 
 ## Status (2026-12-03)
 
-Steps 1-5 done; step 6 started: both paper runners are set up on the user's Mac. First paper orders were sent on
-2026-12-01 (8 momentum buys as market-on-close orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
+Old roadmap steps 1-5 done and paper trading started (now a test of execution, not of edge): both paper runners
+are set up on the user's Mac. First paper orders were sent on 2026-12-01 (8 momentum buys as market-on-close
+orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
 expired at the close. On 2026-12-02 all 8 momentum buys, sent as DAY orders, filled in full.
 Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
 506 tests pass.
@@ -181,6 +213,9 @@ Working conventions (how this project has been run):
 - Before a new experiment follow the checklist at the top of `DECISIONS.md` and add it to the variants ledger.
 
 Next:
+- Research (direction changed 2026-12-03, see Roadmap): agree the draft research standard with the user, then
+  Roadmap item 2 (wider universe, free data first). Data: free only for now; paid (up to $50/month) in a few months
+  at the earliest.
 - Each trading day dry run both runners inside 15:00-15:35 ET (22:00-22:35 on the Mac's clock; see `RUNBOOK.md`);
   `--submit` only when a dry run plans orders and the user chooses to (the user runs it). Run
   `python compare.py --strategy both` from 2026-12-03 (the 12-02 fills need that day's close), then weekly.
@@ -202,8 +237,8 @@ Next:
   errors outside the account check are logged in full and could contain account details. The rest of `AUDIT-OPEN.md` is
   also open.
 - Open from PR #21: the history abort has no override; a day missing from both downloads goes undetected.
-- Open question: Step 7 (LLM layer) only after weeks to months of paper results. Idea for then: free SEC EDGAR
-  8-K / 10-Q feeds as data inputs, with LLM outputs logged live to avoid training-data look-ahead.
+- LLM layer: Roadmap item 5, after the first ideas. Idea for then: free SEC EDGAR 8-K / 10-Q feeds as data inputs,
+  with LLM outputs logged live to avoid training-data look-ahead.
 
 ## Wanted later (user's backlog, 2026-11-26)
 

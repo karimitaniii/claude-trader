@@ -1,6 +1,7 @@
 # [claude-trader](https://github.com/karimitaniii/claude-trader)
 
-Momentum trading agent for US tech stocks, as a learning/engineering project (not an income plan).
+Research and trading system that looks for a tested edge over QQQ in US stocks. The first strategy, 12-1 momentum on
+Nasdaq-100 tech, showed none; its code is the research and execution base.
 A deterministic core makes every trading decision; **paper trading only** (Alpaca paper account).
 
 Pipeline: data -> signal -> risk layer -> orders -> logging -> live vs backtest comparison.
