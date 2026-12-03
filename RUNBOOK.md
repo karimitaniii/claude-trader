@@ -70,7 +70,14 @@ python trend_live.py
    11-30 signal is used from 2026-12-01. Momentum also trades on a kill-switch liquidation. The trend strategy
    plans an order whenever what it wants (in or out of QQQ) differs from what it holds. Submit each strategy once
    per day. Once a rebalance or trend order has been attempted, accepted or not, the runner does not send another
-   that day (kill-switch liquidations are not limited this way):
+   that day (kill-switch liquidations are not limited this way).
+
+   **A momentum rebalance with sells pauses after sending them** (`waiting_for_sells`) until Alpaca shows every one
+   `filled`, for about 2 minutes (a lookup already under way can run a little past that), then sends the buys
+   (`sells_filled`). Do not stop it. If a sell is not seen to fill, no buy goes out and the month is not recorded (see
+   the `sell(s) not filled` alert). The cutoff is checked again before each buy, so do not start a run with sells in
+   its last minutes. The 2 minutes is a judgement: how fast Alpaca paper fills a day sell has not been measured, and
+   the wait has not run against Alpaca yet.
 
 ```bash
 python live.py --submit
@@ -131,6 +138,8 @@ kinds are also printed to the terminal (stderr).
 | `no_rebalance` | this month is already rebalanced | none |
 | `pre_submit` | state and log were writable just before sending new orders | none |
 | `order_submitted` | an order was accepted by Alpaca (paper) | confirm it later as a `fill` |
+| `waiting_for_sells` | momentum: sells sent, waiting for them to fill before any buy (also when there are no buys) | wait, do not stop the run |
+| `sells_filled` | momentum: every sell showed `filled`; the buys follow | none |
 | `fill` | an order filled; includes fill price and quantity | check fills against the close in `compare.py` |
 | `order_final` | an order ended without filling (rejected, canceled, expired) | see "Errors" |
 | `killed` | the kill switch is active and the account is flat | see "Kill switch" |
@@ -230,14 +239,27 @@ kinds are also printed to the terminal (stderr).
   account and the day is not used up: fix the cause and run `--submit` again before the cutoff. After a changed date,
   do a new dry run and review it first.
 - **`not submitting: a rebalance order was already attempted today`** (momentum): an earlier `--submit` today got as
-  far as sending an order and did not complete the rebalance (an order failed, the batch was cut off, or the run was
-  stopped). Nothing is sent. See "Failed or unfilled orders".
+  far as sending an order and did not complete the rebalance (an order failed, a sell was not seen to fill, the batch
+  was cut off, or the run was stopped). Nothing is sent. See "Failed or unfilled orders".
 - **`not submitting: an order was already attempted today`** (trend): an earlier `--submit` today sent, or tried to
   send, an order. Nothing is sent. If it was accepted there is nothing to do; otherwise see "Failed or unfilled
   orders".
 - **`a sell failed: not sending the N buy order(s)`**: the other sells were still attempted, the buys were not. See
   "Failed or unfilled orders". If the same sell fails again on the next trading day, read its `error` line and settle
   that position in the dashboard first: the buys stay unsent as long as the sell fails.
+- **`sell(s) not filled: <ticker> <status> (...); not sending the N buy order(s), ...`** (momentum): Alpaca accepted
+  the sells, but the ones listed were not seen to fill: still working after about 2 minutes, ended unfilled
+  (`rejected`, `expired`, `canceled`: the wait stops at once), or they could not be looked up (`lookup failed`). No
+  buy is sent and the month is not recorded, so a later run plans again. N is 0 when the rebalance was sells only.
+  Nothing is cancelled: a sell still working can fill after the run ends, so check the dashboard, then see "Failed or
+  unfilled orders". A sell that has ended unfilled stops the wait for all of them, so others listed as `accepted` or
+  `not looked up` were given no time and may well fill or have filled. `not looked up` also appears when Alpaca
+  answered so slowly that the time ran out before that sell's turn: it says nothing about the order. A failed lookup
+  also logs an `error` with `where=order_lookup`, once per order, even when a retry works. If the same sell keeps
+  failing, settle that position in the dashboard first.
+- **`wait for sells interrupted (<what>): N buy order(s) not sent, ...`** (momentum): the run was stopped (Ctrl-C) or
+  hit an error while waiting for sells to fill. Nothing was cancelled. Check the dashboard, then see "Failed or
+  unfilled orders".
 - **`another run of this strategy is still going`**: the runner exits (status 1) without doing anything, kill-switch
   liquidation included. Wait for the other run to end, or stop it, then run again. Each run saves the whole state file
   when it ends, so two at once would overwrite each other's records.
@@ -270,7 +292,9 @@ kinds are also printed to the terminal (stderr).
 
 Applies after any failed, cut-off, interrupted or unfilled order, and whenever a run that sent orders ended in an
 alert or error. A run stopped by hand or by a power cut may log no alert: a `pre_submit` or `planned_order` line on a
-`--submit` run with no `order_submitted` line for it means "check the dashboard".
+`--submit` run with no `order_submitted` line for it means "check the dashboard". So does a `waiting_for_sells` line
+with no `sells_filled` or `sell(s) not filled` after it. It does not show that no buy went out: the run may have been
+stopped during the wait, or only that line failed to be written (`could not write the log` on the terminal).
 
 1. **Do not run `--submit` again that day.** The runners refuse a second rebalance or trend batch once an order was
    attempted. They do not refuse a second liquidation, so there the rule is yours. Order IDs repeat within a day
@@ -284,7 +308,10 @@ alert or error. A run stopped by hand or by a power cut may log no alert: a `pre
    orders, then `--submit`. The two momentum cases below are for a retry within the same month.
    - **Momentum, a submission failed or was cut off:** the month is not recorded, so the dry run plans again from the
      current positions. It may also contain small resizing orders. Review, then `--submit`.
-   - **Momentum, all orders accepted but some ended unfilled:** the month is recorded and nothing is retried. To retry,
+   - **Momentum, a sell was not seen to fill (`sell(s) not filled`):** the month is not recorded. On a later trading
+     day (a second batch the same day is refused), once no earlier order is open, dry run: it plans from the current
+     positions, so sells that did fill are not repeated and the missing buys appear. Review, then `--submit`.
+   - **Momentum, the sells filled and all orders were accepted but some buys ended unfilled:** the month is recorded and nothing is retried. To retry,
      set `"last_rebalance_month"` to `null` in `state/live_state.json`, dry run, review (the whole portfolio is
      recalculated from the same month-end signal), then `--submit`. Or leave it until next month.
    - **Trend:** if it holds no QQQ and wants to, it plans the buy again by itself, and if it holds QQQ and wants

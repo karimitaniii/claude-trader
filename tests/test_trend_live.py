@@ -71,6 +71,15 @@ def test_sells_when_trend_breaks(monkeypatch):
     assert [(o.symbol, o.side) for o in b.submitted] == [("QQQ", "sell")]
 
 
+def test_the_trend_sell_is_not_waited_for(monkeypatch):
+    fake_bench(monkeypatch, up=False)
+    b = PaperSimBroker(positions={"QQQ": 100.0})
+    lookups = []
+    b.order = lambda order_id: lookups.append(order_id)
+    trend_live.run(b, submit=True, now=WHEN)
+    assert [o.side for o in b.submitted] == ["sell"] and not lookups
+
+
 def test_stray_positions_abort_with_alert(monkeypatch):
     fake_bench(monkeypatch)
     b = PaperSimBroker(positions={"NVDA": 10.0})

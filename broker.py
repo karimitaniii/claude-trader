@@ -31,6 +31,7 @@ class Broker(Protocol):
     def last_close_equity(self) -> float: ...
     def positions(self) -> dict[str, float]: ...
     def submit_market_order(self, order: OrderRequest) -> dict: ...
+    def order(self, order_id: str) -> dict: ...
     def orders_since(self, iso_date: str) -> list[dict]: ...
     def can_submit_order(self, allow_early: bool = False) -> tuple[bool, str]: ...
     def previous_session(self, today: date) -> date | None: ...
@@ -86,6 +87,10 @@ class AlpacaPaperBroker:
         )
         return _order_dict(self._order_client.submit_order(req))
 
+    def order(self, order_id: str) -> dict:
+        """One order by Alpaca's id (client_order_ids repeat within a day)."""
+        return _order_dict(self._client.get_order_by_id(order_id))
+
     def can_submit_order(self, allow_early: bool = False) -> tuple[bool, str]:
         """Orders go out only while the market is open, from 60 down to 15 minutes before the close.
         `allow_early` drops the 60-minute bound, for a kill-switch liquidation that must not wait for the afternoon."""
@@ -130,7 +135,8 @@ def _order_dict(o) -> dict:
 
 
 class PaperSimBroker:
-    """Offline stand-in for dry runs and tests: holds positions in memory, fills nothing."""
+    """Offline stand-in for dry runs and tests: holds positions in memory. Nothing really fills (positions never
+    change), but a looked-up order reads as filled."""
 
     def __init__(self, equity: float = 100_000.0, positions: dict[str, float] | None = None,
                  account: str | None = None) -> None:
@@ -148,8 +154,13 @@ class PaperSimBroker:
 
     def submit_market_order(self, order: OrderRequest) -> dict:
         self.submitted.append(order)
-        return {"client_order_id": order.client_order_id, "symbol": order.symbol, "side": order.side,
-                "qty": order.qty, "status": "simulated"}
+        return {"id": str(len(self.submitted) - 1), "client_order_id": order.client_order_id, "symbol": order.symbol,
+                "side": order.side, "qty": order.qty, "status": "simulated"}
+
+    def order(self, order_id: str) -> dict:
+        o = self.submitted[int(order_id)]
+        return {"id": order_id, "client_order_id": o.client_order_id, "symbol": o.symbol, "side": o.side,
+                "qty": o.qty, "status": "filled", "filled_qty": o.qty}
 
     def orders_since(self, iso_date: str) -> list[dict]:
         return []

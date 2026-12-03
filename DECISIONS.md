@@ -59,6 +59,10 @@ Decisions and why:
   signal. Changed 2026-12-02 from market-on-close: on 2026-12-01 Alpaca's paper account filled 1 of 8 closing orders
   and expired 7. The fill is now a price up to an hour before the close, not the close the backtest uses, so
   `compare.py` fill slippage vs close is the number to watch.
+- A momentum rebalance sends its buys only after every sell shows `filled` (waiting about 2 minutes, a judgement, not
+  a measurement); otherwise none are sent and the month stays open for a rerun (2026-12-02, audit item 48). Rejected:
+  sells one day and buys the next (a day in cash every month), and reading only the submit reply (a fill is not known
+  then). A pending sell is left working, not cancelled.
 - yfinance known-dead tickers skipped (`KNOWN_NO_DATA`) to keep daily runs quiet.
 
 Reproduction note (2026-11-25): the analysis scripts were rewritten from the descriptions above and re-run on fresh
