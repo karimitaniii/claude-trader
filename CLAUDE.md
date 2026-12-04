@@ -159,7 +159,7 @@ are set up on the user's Mac. First paper orders were sent on 2026-12-01 (8 mome
 orders): only 1 of 8 filled (STX, 5 of 9 shares), the other 7
 expired at the close. On 2026-12-02 all 8 momentum buys, sent as DAY orders, filled in full.
 Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
-550 tests pass.
+551 tests pass.
 
 - PR #19 (2026-11-27): runner hardening (kill switch runs before data downloads, atomic state saves, closing cutoff
   checked per order, stale or short data aborts).

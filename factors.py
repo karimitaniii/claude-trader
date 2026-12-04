@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import os
+import tempfile
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -81,9 +82,16 @@ def load_factors(refresh: bool = False) -> pd.DataFrame:
         raise ValueError(f"momentum file lacks {len(missing)} five-factor dates, first {missing[0].date()}")
     factors = ff5.join(mom)
     CACHE_DIR.mkdir(exist_ok=True)
-    tmp = FACTORS_FILE.with_suffix(".tmp")
-    factors.to_csv(tmp)
-    os.replace(tmp, FACTORS_FILE)  # atomic: an interrupted write never leaves a cut-short cache
+    # a unique temp file per writer, then an atomic rename: neither an interrupted write nor two runs refreshing at
+    # once can publish a cut-short cache
+    handle, tmp = tempfile.mkstemp(dir=CACHE_DIR, prefix=FACTORS_FILE.name, suffix=".tmp")
+    os.close(handle)
+    try:
+        factors.to_csv(tmp)
+        os.replace(tmp, FACTORS_FILE)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return factors
 
 
@@ -133,7 +141,7 @@ def alpha_regression(strategy_returns: pd.Series, qqq_returns: pd.Series, rf: pd
         if obj.index.has_duplicates:
             raise ValueError(f"{name} has repeated dates")
     frame = pd.concat({"strategy": strategy_returns, "QQQ": qqq_returns, "rf": rf}, axis=1, join="inner")
-    frame = frame.join(factors[REGRESSORS[1:]], how="inner")
+    frame = frame.join(factors[REGRESSORS[1:]], how="inner").sort_index()  # Newey-West needs date order
     if frame.isna().any().any():
         bad = frame.columns[frame.isna().any()].tolist()
         raise ValueError(f"missing values in {bad} on dates shared by all inputs; drop or fill them first")

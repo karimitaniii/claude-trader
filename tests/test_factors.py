@@ -143,6 +143,7 @@ def test_load_keeps_the_old_cache_when_the_write_fails(tmp_path, monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(fx, "FACTORS_FILE", tmp_path / "f.csv")
     pd.testing.assert_frame_equal(fx.load_factors(), old, check_freq=False)
+    assert [p.name for p in tmp_path.iterdir()] == ["f.csv"]  # the cut-short temp file is removed
 
 
 def test_load_rejects_a_zip_without_exactly_one_csv(tmp_path, monkeypatch):
@@ -217,6 +218,15 @@ def test_alpha_regression_uses_only_shared_dates_and_reports_unused():
     assert fit.n_obs == 480
     assert fit.unused_days == 20
     assert fit.end == factors.index[-21]
+
+
+def test_alpha_regression_puts_dates_in_order_before_newey_west():
+    data = synthetic(3000, alpha_daily=0.0002, ar=0.5)
+    ordered = fx.alpha_regression(*data, lags=10)
+    shuffled_strategy = data[0].iloc[np.random.default_rng(7).permutation(3000)]
+    fit = fx.alpha_regression(shuffled_strategy, *data[1:], lags=10)
+    assert fit.alpha_t == pytest.approx(ordered.alpha_t)
+    assert (fit.start, fit.end) == (ordered.start, ordered.end)
 
 
 def test_alpha_regression_rejects_missing_values():
