@@ -1,30 +1,37 @@
 # [claude-trader](https://github.com/karimitaniii/claude-trader)
 
-Research and trading system that looks for a tested edge over QQQ in US stocks. The first strategy, 12-1 momentum on
-Nasdaq-100 tech, showed none; its code is the research and execution base.
-A deterministic core makes every trading decision; **paper trading only** (Alpaca paper account).
+Looking for a tested edge in US stocks that beats just holding QQQ. Trades are rule-based, held for days to weeks and
+set off by events. **Paper trading only** (Alpaca paper account).
 
-Pipeline: data -> signal -> risk layer -> orders -> logging -> live vs backtest comparison.
+## Ideas, tested one at a time
+
+1. Price drift after earnings, in small and mid-size companies
+2. Insider buying (SEC Form 4), especially several insiders at one small company
+3. Stocks joining or leaving an index
+4. Short-term bounce in less liquid names
+
+Later: macroeconomic data, machine learning, AI reading financial statements and earnings calls, politicians' trades.
+
+An idea gets money only if it passes the research standard in `DECISIONS.md`. If none does, the answer is QQQ.
+
+## Where it stands
+
+The price data and measuring tools are in place. No idea has been tested yet and nothing trades.
 
 ```
 claude-trader/
-├── data.py          # yfinance price cache (keyed by ticker set), 13w T-bill rate
-├── universe.py      # point-in-time Nasdaq-100 tech-like membership
-├── us_universe.py   # research universe: today's US common stocks, OHLCV cache, liquidity floor
-├── signals.py       # 12-1 momentum -> monthly top-8 equal weights (no look-ahead)
-├── risk.py          # position/semis caps, sell-off rule, hard-stop drawdown kill switch
-├── backtest.py      # vectorbt backtest vs equal-weight universe and QQQ, costs always on
-├── walkforward.py   # rolling 3y train / 1y test parameter sweep, out-of-sample report
-├── broker.py        # Alpaca PAPER-only broker wrapper
-├── live.py          # daily paper-trading runner with JSONL logs
-├── compare.py       # live paper results vs a backtest over the same dates
-├── universe_data/   # membership + hand-made sector map
+├── data.py          # daily closes (yfinance cache) and the 13-week T-bill rate
+├── us_universe.py   # today's US common stocks, daily price/volume cache, liquidity floor
+├── factors.py       # Ken French factors and the alpha regression
+├── risk.py          # position cap, sell-off rule, drawdown kill switch
+├── broker.py        # Alpaca PAPER-only wrapper
+├── universe_data/   # the stock listing
 └── tests/           # pytest
 ```
 
 ## Setup
 
-Python 3.11 in a fresh venv (vectorbt is picky about numpy/numba):
+Python 3.11:
 
 ```bash
 python3.11 -m venv .venv && source .venv/bin/activate
@@ -32,19 +39,4 @@ pip install -r requirements.txt
 python -m pytest
 ```
 
-## Use
-
-```bash
-python backtest.py             # full backtest + risk-layer report
-python walkforward.py pit      # walk-forward on the point-in-time universe
-python live.py                 # dry run against the paper account (needs the keys and account number, see RUNBOOK.md)
-python live.py --submit        # once per trading day, 15:00-15:35 ET
-python compare.py              # paper results vs backtest expectations
-```
-
-## Honest status
-
-On the point-in-time universe, after costs, the strategy has **not** beaten QQQ on a
-risk-adjusted basis (excess Sharpe ~0.72 vs ~0.79), and an equal-weight hold of the same
-universe does about as well. Free data misses ~10% of member history (acquired names).
-See `CLAUDE.md` for rules, known limitations and the roadmap.
+See `CLAUDE.md` for the rules, limitations and roadmap.

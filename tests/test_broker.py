@@ -195,3 +195,26 @@ def test_refuses_if_either_client_is_not_paper(monkeypatch, wrong):
     with pytest.raises(RuntimeError, match="paper endpoint"):
         AlpacaPaperBroker()
     assert flags == [True, True]
+
+
+@pytest.mark.parametrize("unset", ["OTHER_KEY", "OTHER_SECRET"])
+def test_refuses_to_start_without_the_named_keys(monkeypatch, unset):
+    made = []
+    monkeypatch.setattr("alpaca.trading.client.TradingClient", lambda *a, **k: made.append(a))
+    for name in ("ALPACA_API_KEY", "ALPACA_SECRET_KEY", "OTHER_KEY", "OTHER_SECRET"):
+        monkeypatch.setenv(name, "test-value")
+    monkeypatch.delenv(unset)
+    with pytest.raises(RuntimeError, match="OTHER_KEY and OTHER_SECRET"):
+        AlpacaPaperBroker("OTHER_KEY", "OTHER_SECRET")
+    assert not made
+
+
+def test_uses_the_named_account_not_the_default_one(monkeypatch):
+    used = []
+    client = FakeClient()
+    monkeypatch.setattr("alpaca.trading.client.TradingClient",
+                        lambda key, secret, paper: used.append((key, secret)) or client)
+    for name in ("ALPACA_API_KEY", "ALPACA_SECRET_KEY", "OTHER_KEY", "OTHER_SECRET"):
+        monkeypatch.setenv(name, name.lower())
+    AlpacaPaperBroker("OTHER_KEY", "OTHER_SECRET")
+    assert set(used) == {("other_key", "other_secret")}

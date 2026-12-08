@@ -23,7 +23,7 @@ class OrderRequest:
     symbol: str
     qty: int                 # whole shares, > 0
     side: str                # "buy" | "sell"
-    client_order_id: str     # repeats within a day; the runners limit re-runs, Alpaca's handling of repeats is untested
+    client_order_id: str     # Alpaca's handling of a repeated id is untested
 
 
 class Broker(Protocol):
@@ -59,14 +59,14 @@ class AlpacaPaperBroker:
             # tests/test_broker.py checks them against the installed SDK, run it before upgrading.
             client._session.request = partial(client._session.request, timeout=REQUEST_TIMEOUT_SECONDS)
         # Never resend an order: after a 504 it may already be accepted, and a resend after a 429 skips the
-        # runner's date and cutoff checks.
+        # caller's date and cutoff checks.
         self._order_client._retry_codes = []
 
     def account_number(self) -> str:
         return str(self._client.get_account().account_number)
 
     def last_close_equity(self) -> float:
-        # Account equity as of the previous close: the same quantity the backtest kill switch uses.
+        # Account equity as of the previous close: what a daily-close kill switch measures drawdown on.
         return float(self._client.get_account().last_equity)
 
     def positions(self) -> dict[str, float]:
@@ -80,8 +80,8 @@ class AlpacaPaperBroker:
             symbol=order.symbol,
             qty=order.qty,
             side=OrderSide.BUY if order.side == "buy" else OrderSide.SELL,
-            # DAY, not CLS: the paper simulator filled 1 of 8 CLS orders on 2026-12-01 (see RUNBOOK.md). A day order
-            # fills at once, so `can_submit_order` keeps it near the close, where the backtest assumes the fill.
+            # DAY, not CLS: the paper simulator filled 1 of 8 CLS orders on 2026-12-01. A day order
+            # fills at once, so `can_submit_order` keeps it near the close, the price a daily backtest assumes.
             time_in_force=TimeInForce.DAY,
             client_order_id=order.client_order_id,
         )
