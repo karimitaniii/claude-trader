@@ -15,14 +15,15 @@ import re
 import time
 import urllib.request
 from io import StringIO
+from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
 
 from data import CACHE_DIR, finished_bars, undo_later_splits
-from universe import DATA_DIR
 
 LISTINGS_URL = "https://www.nasdaqtrader.com/dynamic/SymDir/{name}.txt"
+DATA_DIR = Path(__file__).parent / "universe_data"
 LISTINGS_FILE = DATA_DIR / "us_listings.csv"
 OHLCV_DIR = CACHE_DIR / "ohlcv"
 OHLCV_FIELDS = ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends", "Stock Splits"]

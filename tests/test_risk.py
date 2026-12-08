@@ -47,7 +47,7 @@ def test_gross_cap_and_long_only():
 
 def test_limits_always_hold_for_random_targets():
     rng = np.random.default_rng(0)
-    lim = RiskLimits()
+    lim = RiskLimits(group_caps=(("semis", 0.5),))
     for _ in range(200):
         t = pd.Series(rng.uniform(-0.2, 0.6, 4), index=list("ABCD"))
         out, _ = apply_limits(t, GROUPS, lim, trend_is_ok=bool(rng.integers(2)))
@@ -131,53 +131,17 @@ def test_kill_switch_liquidates_next_day_and_overrides_strategy():
     assert run.equity.iloc[-1] == pytest.approx(run.equity.iloc[31])  # in cash afterwards
 
 
-def test_manual_reset_resumes_trading_from_the_next_trading_day():
-    idx = pd.bdate_range("2026-01-01", periods=8)  # idx[7] is a Monday
-    close = pd.DataFrame({"A": [100.0] + [60.0] * 7}, index=idx)
-    targets = pd.DataFrame(np.nan, index=idx, columns=["A"])
-    targets.iloc[[0, 4, 7]] = 1.0
-    lim = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
-    args = (close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0)
-    assert np.isnan(run_with_risk(*args).orders.iloc[7, 0])  # killed on idx[1], stays out
-    sunday = idx[7] - pd.Timedelta(days=1)
-    assert sunday not in idx
-    run = run_with_risk(*args, resets=[(sunday, sunday)])
-    assert np.isnan(run.orders.iloc[4, 0])  # not before the reset
-    assert run.orders.iloc[7, 0] == pytest.approx(1.0)
-
-
-def test_reset_restarts_the_peak_at_current_equity_and_cancels_a_pending_liquidation():
-    idx = pd.bdate_range("2026-01-01", periods=6)
-    close = pd.DataFrame({"A": [100.0] + [60.0] * 5}, index=idx)
-    targets = pd.DataFrame(np.nan, index=idx, columns=["A"])
-    targets.iloc[[0, 4]] = 1.0
-    lim = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
-    run = run_with_risk(close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0, resets=[(idx[2], idx[2])])
-    assert list(run.events["rule"]) == ["kill"]            # no liquidation, and no second kill from the old peak
-    assert run.orders.iloc[4, 0] == pytest.approx(1.0)
-
-
-def test_a_late_replayed_reset_keeps_the_peak_it_set_so_the_next_close_can_kill_again():
-    idx = pd.bdate_range("2026-01-01", periods=6)
-    close = pd.DataFrame({"A": [100.0, 70.0, 50.0, 50.0, 50.0, 50.0]}, index=idx)
-    targets = pd.DataFrame(np.nan, index=idx, columns=["A"])
-    targets.iloc[[0, 3, 4]] = 1.0
-    lim = RiskLimits(max_position=1.0, group_caps=(), selloff_gross=1.0)
-    # logged on idx[2], whose sale fills at 50; applied on idx[3]: the peak is idx[1]'s 70, and 50 breaches it
-    run = run_with_risk(close, targets, pd.Series({"A": "x"}), close["A"], lim, 0.0, resets=[(idx[2], idx[3])])
-    assert list(run.events["rule"]) == ["kill", "liquidate", "kill", "liquidate"]
-    assert run.orders.iloc[3, 0] == 0.0 and run.orders.iloc[4].isna().all()  # no buy on either strategy day
-
-
 def test_costs_are_charged_on_traded_notional():
     close, targets, bench = make_market(crash_at=60)
     run = run_with_risk(close, targets, pd.Series({"A": "x", "C": "y"}), bench, NO_LIMITS, cost_rate=0.001)
     assert run.equity.iloc[1] == pytest.approx(100_000 * (1 - 0.001))
 
 
-def test_default_limits_cap_hardware_at_35pct():
-    groups = pd.Series({"A": "semis", "B": "semis", "C": "hardware", "D": "hardware"})
-    out, fired = apply_limits(w(A=0.25, B=0.25, C=0.25, D=0.25), groups, RiskLimits(max_position=1.0))
-    assert abs(out[["C", "D"]].sum() - 0.35) < 1e-12
-    assert abs(out[["A", "B"]].sum() - 0.50) < 1e-12
-    assert any("hardware" in f for f in fired)
+def test_default_limits_are_the_agreed_ones():
+    d = RiskLimits()
+    assert (d.max_position, d.max_gross, d.selloff_gross, d.kill_drawdown) == (0.15, 1.0, 0.50, 0.25)
+    assert (d.trend_window, d.kill_manual_reset, d.group_caps) == (200, True, ())
+
+
+def test_a_close_exactly_on_the_average_is_not_a_selloff():
+    assert trend_ok(pd.Series([100.0] * 5), window=3).all()

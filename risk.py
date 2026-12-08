@@ -8,8 +8,7 @@ The strategy proposes target weights; this module decides what is actually allow
    re-arms automatically after `kill_cooldown_days` once the benchmark is above trend, resetting
    the high-water mark (caps each episode, not total drawdown).
 2. Position cap: no single name above `max_position` (excess goes to cash, not redistributed).
-3. Group caps: semis + semi equipment at most 50%, hardware (incl. storage) at most 35% of equity
-   (scaled pro rata).
+3. Group caps: optional (none by default); a capped group such as a sector is scaled pro rata.
 4. Sell-off rule: if the benchmark closed below its `trend_window`-day average on the signal
    day, gross exposure is cut to `selloff_gross`.
 5. Gross cap: total long exposure at most `max_gross` (no leverage).
@@ -21,7 +20,6 @@ Timing follows the project rule: anything decided from day t's close trades at d
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -34,8 +32,7 @@ EPS = 1e-12
 class RiskLimits:
     max_position: float = 0.15
     max_gross: float = 1.0
-    # hardware 35% (incl. storage): a priori, between the in-sample best 25% and a non-binding 50%
-    group_caps: tuple[tuple[str, float], ...] = (("semis", 0.50), ("hardware", 0.35))
+    group_caps: tuple[tuple[str, float], ...] = ()  # (group name, max share of equity)
     trend_window: int = 200
     selloff_gross: float = 0.50
     kill_drawdown: float = 0.25
@@ -129,17 +126,9 @@ class KillSwitch:
         self.killed, self.days_killed, self.peak = False, 0, equity
 
 
-def replay_reset(ks: KillSwitch, closes: Sequence[float], logged_row: int, init_equity: float) -> bool:
-    """Apply, before row `len(closes)`, a manual reset logged on row `logged_row`: the peak is the close before that
-    row, as the reset saw it, and the closes since are checked against it. True if one of them fires the switch again."""
-    ks.reset(closes[logged_row - 1] if logged_row > 0 else init_equity)
-    states = [ks.update(value, False) for value in closes[logged_row:]]  # False: no automatic re-arm here
-    return "kill" in states
-
-
 @dataclass
 class RiskRun:
-    orders: pd.DataFrame          # target weights actually sent (NaN = no order); feed to backtest.simulate
+    orders: pd.DataFrame          # target weights actually sent (NaN = no order); for a backtest to execute
     equity: pd.Series             # equity from this module's own simulation (used for kill-switch decisions)
     events: pd.DataFrame = field(default_factory=pd.DataFrame)  # date, rule, detail
 
@@ -152,15 +141,12 @@ def run_with_risk(
     limits: RiskLimits,
     cost_rate: float,
     init_cash: float = 100_000.0,
-    resets: Sequence[tuple[pd.Timestamp, pd.Timestamp]] = (),
 ) -> RiskRun:
     """Walk forward day by day, applying the risk layer to the strategy's target rows.
 
     `targets` follows the strategy convention: a non-NaN row on day i is an order to trade at
     day i's close, computed from day i-1's close. The risk layer therefore uses day i-1's trend
     state for those rows. Costs (fees + slippage) are charged on traded notional at `cost_rate`.
-    `resets` replays manual kill-switch resets as (day logged, day it applies): each applies before trading on the
-    second day, or the next trading day, with the peak it set on the first (see `replay_reset`).
     """
     px = close.to_numpy(dtype=float)
     tgt = targets.reindex(index=close.index, columns=close.columns).to_numpy(dtype=float)
@@ -173,14 +159,7 @@ def run_with_risk(
     equity = np.empty(len(close))
     events: list[tuple[pd.Timestamp, str, str]] = []
 
-    reset_rows = {close.index.searchsorted(applies): close.index.searchsorted(logged)
-                  for logged, applies in sorted(resets)}
-
     for i, day in enumerate(close.index):
-        if i > 0 and i in reset_rows:
-            liquidate_next = replay_reset(ks, equity[:i], reset_rows[i], init_cash)
-            if liquidate_next:
-                events.append((day, "kill", "closes since a manual reset breach the peak it set"))
         prices = np.nan_to_num(px[i])
         value = cash + float(shares @ prices)
         new_w = None
