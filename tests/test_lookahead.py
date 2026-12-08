@@ -52,3 +52,32 @@ def test_liquidity_mask_through_day_t_ignores_data_after_t():
         shocked_price.iloc[t] = 1.0
         assert not liquid_mask(shocked_price, shocked_volume).iloc[t].any()
         assert base.iloc[t].any()
+
+
+def test_a_missing_close_does_not_change_anything_earlier():
+    idx = pd.bdate_range("2020-01-01", periods=30)
+    close = pd.DataFrame({"A": np.linspace(100, 130, 30), "B": 100.0}, index=idx)
+    targets = pd.DataFrame(np.nan, index=idx, columns=close.columns)
+    targets.iloc[[1, 10, 20]] = [0.1, 0.1]
+    args = (targets, pd.Series("x", index=close.columns), pd.Series(100.0, index=idx), RiskLimits())
+    base = run_with_risk(close, *args, cost_rate=0.001)
+    gappy = close.copy()
+    gappy.iloc[20:, 0] = np.nan
+    shocked = run_with_risk(gappy, *args, cost_rate=0.001)
+    pd.testing.assert_frame_equal(base.orders.iloc[:20], shocked.orders.iloc[:20])
+    pd.testing.assert_series_equal(base.equity.iloc[:20], shocked.equity.iloc[:20])
+
+
+def test_a_gap_is_not_priced_from_later_closes():
+    idx = pd.bdate_range("2020-01-01", periods=10)
+    close = pd.DataFrame({"A": 100.0}, index=idx)
+    close.iloc[4:7] = np.nan
+    targets = pd.DataFrame(np.nan, index=idx, columns=close.columns)
+    targets.iloc[[1, 5]] = 0.1
+    args = (targets, pd.Series({"A": "x"}), pd.Series(100.0, index=idx), RiskLimits())
+    base = run_with_risk(close, *args, cost_rate=0.001)
+    later = close.copy()
+    later.iloc[7:] = 500.0
+    shocked = run_with_risk(later, *args, cost_rate=0.001)
+    pd.testing.assert_frame_equal(base.orders.iloc[:7], shocked.orders.iloc[:7])
+    pd.testing.assert_series_equal(base.equity.iloc[:7], shocked.equity.iloc[:7])
