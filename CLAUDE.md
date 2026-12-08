@@ -92,8 +92,7 @@ re-tested with delisted companies; paper-trade 3 months and 50 trades before any
 ## Status (2026-12-08)
 
 - The old strategies were removed (see `DECISIONS.md`). No idea has been tested yet; nothing runs daily.
-- The old paper positions (AMD, INTC, LITE, MRVL, MU, SNDK, STX, WDC) have no runner or kill switch watching them.
-  Ask the user whether they have closed them in the Alpaca dashboard.
+- The old strategies' paper positions were closed by the user (their report, 2026-12-08).
 - Next: EDGAR data with idea 1.
 - Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
 
