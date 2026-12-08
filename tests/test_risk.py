@@ -145,3 +145,153 @@ def test_default_limits_are_the_agreed_ones():
 
 def test_a_close_exactly_on_the_average_is_not_a_selloff():
     assert trend_ok(pd.Series([100.0] * 5), window=3).all()
+
+
+# ---------- missing data (audit items 39-41) ----------
+
+def gap_market(a, c, rows):
+    idx = pd.bdate_range("2020-01-01", periods=len(a))
+    close = pd.DataFrame({"A": a, "C": c}, index=idx, dtype=float)
+    targets = pd.DataFrame(np.nan, index=idx, columns=close.columns)
+    for i, row in rows.items():
+        targets.iloc[i] = row
+    return close, targets, pd.Series(100.0, index=idx)
+
+
+XY = pd.Series({"A": "x", "C": "y"})
+
+
+def test_held_name_with_no_price_on_a_rebalance_day_is_kept_and_logged():
+    close, targets, bench = gap_market([100, 100, np.nan, 100], [100] * 4, {1: [0.15, 0.0], 2: [0.0, 0.0]})
+    run = run_with_risk(close, targets, XY, bench, RiskLimits(), cost_rate=0.0)
+    assert run.equity.tolist() == pytest.approx([100_000] * 4)
+    assert np.isnan(run.orders.iloc[2]["A"])  # no order can be sent without a price
+    assert run.events.loc[run.events["rule"] == "no_price", "date"].item() == close.index[2]
+
+
+@pytest.mark.parametrize("limits,trend_down", [
+    (RiskLimits(max_position=0.6, max_gross=0.8), False),
+    (RiskLimits(max_position=0.6, max_gross=1.0, group_caps=(("g", 0.7),)), False),
+    (RiskLimits(max_position=0.6, selloff_gross=0.5, trend_window=2), True),
+])
+def test_untradable_holding_counts_against_the_caps(limits, trend_down):
+    close, targets, bench = gap_market([100, 100, np.nan], [100] * 3, {1: [0.4, 0.0], 2: [0.0, 0.6]})
+    if trend_down:
+        bench = pd.Series([100.0, 90.0, 90.0], index=close.index)
+    run = run_with_risk(close, targets, pd.Series({"A": "g", "C": "g"}), bench, limits, cost_rate=0.0)
+    cap = 0.5 if trend_down else (0.7 if limits.group_caps else limits.max_gross)
+    held_a = run.orders.iloc[1]["A"]
+    assert run.orders.iloc[2]["C"] == pytest.approx(min(0.6, cap - held_a))
+
+
+def test_liquidation_retries_until_the_unpriced_holding_is_sold():
+    close, targets, bench = gap_market([100, 100, 50, np.nan, 50, 80], [100] * 6, {1: [1.0, 0.0]})
+    run = run_with_risk(close, targets, XY, bench, RiskLimits(max_position=1.0), cost_rate=0.0)
+    assert np.isnan(run.orders.iloc[3]["A"])
+    assert run.orders.iloc[4]["A"] == 0
+    assert run.equity.iloc[-1] == pytest.approx(50_000)
+
+
+@pytest.mark.parametrize("values", [
+    [100.0, 100.0, np.nan, 90.0, 80.0],  # gap inside the window
+    [100.0, 90.0, 80.0, np.nan],         # latest close missing
+    [np.nan] * 5,
+    [],
+])
+def test_trend_ok_rejects_a_gappy_or_empty_benchmark(values):
+    with pytest.raises(ValueError):
+        trend_ok(pd.Series(values, dtype=float), window=3)
+
+
+def test_trend_ok_allows_a_benchmark_that_starts_late():
+    assert trend_ok(pd.Series([np.nan, np.nan, 100.0, 100.0, 100.0]), window=3).all()
+
+
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+@pytest.mark.parametrize("killed", [False, True])
+def test_kill_switch_rejects_a_non_finite_equity(bad, killed):
+    ks = KillSwitch(RiskLimits(), peak=100.0, killed=killed)
+    with pytest.raises(ValueError):
+        ks.update(bad, True)
+    with pytest.raises(ValueError):
+        ks.reset(bad)
+    assert (ks.peak, ks.killed, ks.days_killed) == (100.0, killed, 0)
+
+
+def test_reset_is_refused_unless_the_switch_has_fired():
+    ks = KillSwitch(RiskLimits())
+    ks.update(100.0, True)
+    with pytest.raises(ValueError):
+        ks.reset(80.0)
+    assert ks.peak == 100.0
+
+
+def test_auto_rearm_waits_until_the_liquidation_has_completed():
+    close, targets, bench = gap_market([100, 100, 50, np.nan, np.nan, 50, 50], [100] * 7, {1: [1.0, 0.0]})
+    lim = RiskLimits(max_position=1.0, kill_manual_reset=False, kill_cooldown_days=1)
+    run = run_with_risk(close, targets, XY, bench, lim, cost_rate=0.0)
+    assert run.orders.iloc[5]["A"] == 0
+    assert run.events.loc[run.events["rule"] == "rearm", "date"].item() == close.index[5]
+
+
+@pytest.mark.parametrize("drop", [False, True])
+def test_run_with_risk_rejects_a_benchmark_gap(drop):
+    close, targets, bench = gap_market([100] * 4, [100] * 4, {1: [0.1, 0.0]})
+    bench.iloc[2] = np.nan
+    with pytest.raises(ValueError):
+        run_with_risk(close, targets, XY, bench.dropna() if drop else bench, RiskLimits(), cost_rate=0.0)
+
+
+def test_group_cap_event_reports_held_and_new_exposure_together():
+    lim = RiskLimits(max_position=1.0, group_caps=(("semis", 0.7),))
+    _, fired = apply_limits(w(B=0.6), GROUPS, lim, held=w(A=0.4))
+    assert fired == ["group_cap semis 100% -> 70%"]
+
+
+@pytest.mark.parametrize("held", [pd.Series({"Z": 0.4}), pd.Series({"A": np.nan})])
+def test_apply_limits_rejects_held_exposure_it_cannot_count(held):
+    with pytest.raises(ValueError):
+        apply_limits(w(C=0.1), GROUPS, RiskLimits(), held=held)
+
+
+@pytest.mark.parametrize("limits,trend_is_ok", [
+    (RiskLimits(max_position=1.0, group_caps=(("semis", 0.5),)), True),
+    (RiskLimits(max_position=1.0, selloff_gross=0.5), False),
+    (RiskLimits(max_position=1.0, max_gross=0.5), True),
+])
+def test_holding_already_over_a_cap_leaves_no_room_and_never_goes_short(limits, trend_is_ok):
+    out, _ = apply_limits(w(B=0.3), GROUPS, limits, trend_is_ok, held=w(A=0.6))
+    assert out["B"] == 0
+
+
+@pytest.mark.parametrize("held", [w(A=-0.5), w(C=0.4)])  # a short, and a held name that also has a target
+def test_apply_limits_rejects_a_short_or_still_targeted_holding(held):
+    with pytest.raises(ValueError):
+        apply_limits(w(C=0.1), GROUPS, RiskLimits(), held=held)
+
+
+def test_a_zero_close_counts_as_missing():
+    close, targets, bench = gap_market([100, 100, 0, 100], [100] * 4, {1: [0.15, 0.0], 2: [0.0, 0.0]})
+    run = run_with_risk(close, targets, XY, bench, RiskLimits(), cost_rate=0.0)
+    assert run.equity.tolist() == pytest.approx([100_000] * 4)
+    assert np.isnan(run.orders.iloc[2]["A"])
+
+
+def test_unpriced_new_target_takes_no_room_and_is_logged():
+    close, targets, bench = gap_market([np.nan] * 3, [100] * 3, {1: [0.6, 0.6]})
+    run = run_with_risk(close, targets, XY, bench, RiskLimits(max_position=0.6), cost_rate=0.0)
+    assert run.orders.iloc[1]["C"] == pytest.approx(0.6)
+    assert np.isnan(run.orders.iloc[1]["A"])
+    assert "no_price" in set(run.events["rule"])
+
+
+def test_a_holding_that_loses_its_price_between_rebalances_is_logged_once():
+    close, targets, bench = gap_market([100, 100, np.nan, np.nan, np.nan], [100] * 5, {1: [0.15, 0.0]})
+    run = run_with_risk(close, targets, XY, bench, RiskLimits(), cost_rate=0.0)
+    assert run.events.loc[run.events["rule"] == "stale_price", "date"].tolist() == [close.index[2]]
+
+
+@pytest.mark.parametrize("values", [[100.0, np.inf, 90.0, 80.0], [-np.inf, 100.0, 90.0]])
+def test_trend_ok_rejects_an_infinite_close(values):
+    with pytest.raises(ValueError):
+        trend_ok(pd.Series(values), window=3)
