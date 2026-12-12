@@ -74,7 +74,9 @@ small.
 
 | Date | Idea | Variant (hypothesis, parameters, pass rule) | Result |
 |---|---|---|---|
-| 2026-12-12 | 1 (earnings drift) | V1, written out below | not run |
+| 2026-12-12 | 1 (earnings drift) | V1, written out below | **FAIL** (provisional: no delisted companies). Alpha -8.21% a year, t -2.76; deflated Sharpe 0.753; 1457 trades (the only item passed); 0 of 3 sub-periods positive; -13.96% at double costs. CAGR 2.07% vs QQQ 17.69%, worst drop -54.5% |
+| 2026-12-12 | 1 | Diagnostic only, not a candidate: V1 with zero costs | Alpha -2.37% a year, t -0.80, CAGR 8.22%: fails before costs too |
+| 2026-12-12 | 1 | Comparison only, not a candidate: V1 with `risk.py` limits | Alpha -2.42% a year, t -1.11, 259 trades, worst drop -27.9%; kill switch fired 2011-08-04 and it stayed in cash. A first run sized its trims from the order day's close (found in review, fixed): alpha -2.40% then |
 
 ### Idea 1, V1 (written 2026-12-12, before any run)
 
@@ -97,3 +99,23 @@ small.
   it and is not a candidate.
 - **Pass rule:** research standard items 2-5, with costs and capacity from items 7-8.
 
+**V1 details settled before any run (2026-12-12).** V1 and the standard left these open. Agreed with the user:
+
+- Market impact = 1.0 x the stock's 20-day daily volatility x sqrt(order / 20-day average dollar volume).
+- Spread: Corwin-Schultz two-day estimates with the overnight adjustment, negatives set to zero, averaged over 20
+  sessions; half of it, at least 5 bps. Spread, volatility and dollar volume are as of the session before the order.
+- Fees on sells: SEC 0.3 bps (at or above every rate in 2009-2022), FINRA $0.000166 a share.
+- The account starts at $10,000. Never borrow: a buy shrinks to the cash left.
+- Deflated Sharpe: daily returns over the T-bill, 1 variant tried.
+- Positions open at the end of 2022 are valued at the last close and count as trades.
+- `risk.py` comparison: the whole book goes through the limits on every order day; the kill switch stays off once it
+  has fired.
+
+Chosen by Claude while writing the script, not put to the user:
+
+- "Previous announcement" for the 45-day rule is any earlier earnings 8-K (item 2.02), ignored ones included.
+- A company held at the start of the buy day is ignored.
+- The 1% of average dollar volume cap (item 8) applies when buying; sales are not capped.
+- Data errors, found when a first run crashed before giving any result: a series with any adjusted close at or below
+  zero is dropped whole (AVZO, CBIO, DEC, NFE, VATE; this uses later data to reject a series), and a Low at or below
+  zero is treated as missing.

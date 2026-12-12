@@ -81,3 +81,40 @@ def test_a_gap_is_not_priced_from_later_closes():
     shocked = run_with_risk(later, *args, cost_rate=0.001)
     pd.testing.assert_frame_equal(base.orders.iloc[:7], shocked.orders.iloc[:7])
     pd.testing.assert_series_equal(base.equity.iloc[:7], shocked.equity.iloc[:7])
+
+
+def test_drift_signals_and_trades_ignore_data_from_the_order_day_onward():
+    from analysis import idea1_drift as drift
+
+    rng = np.random.default_rng(17)
+    n, symbols = 420, [f"S{i}" for i in range(30)]
+    idx = pd.bdate_range("2010-01-04", periods=n)
+    close = pd.DataFrame(50 * np.cumprod(1 + rng.normal(0.0005, 0.02, (n, 30)), axis=0), index=idx, columns=symbols)
+    dollars = pd.DataFrame(rng.uniform(2e6, 9e6, (n, 30)), index=idx, columns=symbols)
+    qqq, rf = rising_bench(n, seed=2).set_axis(idx), pd.Series(0.0001, index=idx)
+    cik_symbols = {i: [s] for i, s in enumerate(symbols)}
+    events = pd.DataFrame([(i, idx[d].tz_localize("UTC") + pd.Timedelta(hours=22)) for i in range(30)
+                           for d in range(3 + i, n, 63)], columns=["cik", "accepted"])
+
+    def pipeline(prices, volume):
+        market = drift.build_market(prices, prices * 1.01, prices * 0.99, prices, prices, volume, left_out=3)
+        found = drift.reactions(events, cik_symbols, market, qqq)
+        picked = drift.signals(found)
+        return picked, drift.simulate(market, picked, qqq, rf, start="2010-01-04", limits=RiskLimits())
+
+    picked, base = pipeline(close, dollars)
+    assert len(base.trades) > 10
+    # days with a signal, so each shock has something it could wrongly change
+    for p in [int(d) for d in picked["day"].iloc[[5, len(picked) // 2, -3]]]:
+        shocked_close, shocked_dollars = close.copy(), dollars.copy()
+        shocked_close.iloc[p:] *= rng.uniform(0.3, 3.0, (n - p, 30))
+        shocked_dollars.iloc[p:] *= rng.uniform(0.01, 100.0, (n - p, 30))
+        shocked_picked, shocked = pipeline(shocked_close, shocked_dollars)
+        pd.testing.assert_frame_equal(picked[picked["day"] < p], shocked_picked[shocked_picked["day"] < p])
+        pd.testing.assert_series_equal(base.equity.loc[: idx[p - 1]], shocked.equity.loc[: idx[p - 1]])
+        # the orders at close p are chosen from data up to p-1
+        bought = [run.trades.loc[run.trades["entry"] == idx[p], "symbol"].tolist() for run in (base, shocked)]
+        assert bought[0] == bought[1]
+        # negative control: the same shock does change what is signalled on day p itself
+        assert picked[picked["day"] == p]["reaction"].tolist() != shocked_picked[shocked_picked["day"] == p][
+            "reaction"].tolist()
