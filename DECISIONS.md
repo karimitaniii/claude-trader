@@ -65,7 +65,35 @@ value below needs the user's OK and a dated note here, written before the test i
     whichever comes later. Live return per trade must fall inside the backtest's 95% range, and real fill costs must
     be no worse than the model. Real money only when the user explicitly says so (CLAUDE.md rule 5).
 
+**Small and mid cap, for idea 1 (agreed 2026-12-12, before any test).** On the signal date, rank every stock in the
+universe by 20-day average daily dollar volume and leave out the 500 highest; the rest must still pass item 8. Dollar
+volume stands in for market value, which we have no good history for, so a large company that trades little counts as
+small.
+
 ## Variants ledger
 
 | Date | Idea | Variant (hypothesis, parameters, pass rule) | Result |
 |---|---|---|---|
+| 2026-12-12 | 1 (earnings drift) | V1, written out below | not run |
+
+### Idea 1, V1 (written 2026-12-12, before any run)
+
+- **Hypothesis:** after a very strong price reaction to an earnings report, a smaller stock keeps rising for weeks.
+- **Why:** investors take the news in slowly.
+- **Other side, and why large funds leave it:** holders taking profits early; large funds cannot buy much of a smaller
+  stock without pushing its price up.
+- **Universe:** the small and mid cap definition above and item 8. One share class per company, the most traded. An
+  announcement within 45 days of the same company's previous one is ignored.
+- **Reaction:** the stock's return from the close two sessions before the reaction day to the close of the reaction day
+  (the first close after SEC accepted the 8-K), minus QQQ's return over the same days.
+- **Signal:** the reaction is in the top 10% of universe reactions from the 63 sessions before that day. No buys until
+  63 sessions of reactions exist.
+- **Trade:** long only. Buy at the next session's close, sell at the close 40 sessions after the buy (or the stock's next
+  close if it has none that day). No stop.
+- **Size:** 5% of equity at entry, at most 20 positions. When there are more signals than free places, the largest
+  reactions go first and the rest are skipped. A signal for a stock already held is ignored.
+- **Cash:** earns the 13w T-bill rate.
+- **Risk layer:** the pass verdict is on the plain rule; the result with `risk.py`'s default limits is reported next to
+  it and is not a candidate.
+- **Pass rule:** research standard items 2-5, with costs and capacity from items 7-8.
+

@@ -100,7 +100,7 @@ re-tested with delisted companies; paper-trade 3 months and 50 trades before any
 - The old strategies were removed (see `DECISIONS.md`). No idea has been tested yet; nothing runs daily.
 - The old strategies' paper positions were closed by the user (their report, 2026-12-08).
 - EDGAR data loader built (`edgar.py`, #45); covers about 80% of liquid stocks from 2009 (gaps: delisted companies, foreign filers, reorganized companies' old CIKs). Surprise for idea 1 is measured by price reaction.
-- Next: define small/mid cap, then idea 1's research script.
+- Next: idea 1's research script (V1 is written down in `DECISIONS.md`).
 - Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
 
 ## Setup on the user's Mac
