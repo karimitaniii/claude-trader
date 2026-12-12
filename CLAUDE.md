@@ -25,6 +25,9 @@ Planned flow: data -> signal -> risk checks -> orders -> logging. The signal and
                    traded >= $5, 20-day mean dollar volume >= $1M)
 - `factors.py`     Ken French daily factors (FF5 + Mom, `data_cache/ff5_mom_daily.csv`; published a month or two late,
                    `load_factors(refresh=True)` for newer days) and `alpha_regression` (Newey-West t-stats)
+- `edgar.py`       SEC EDGAR: earnings announcements (8-K item 2.02) and a few XBRL financials, dated by when SEC accepted
+                   them (`data_cache/edgar/`); loaders stop at 2022-12-31 unless told otherwise
+- `analysis/`      research scripts (`edgar_download.py`, `edgar_coverage.py`)
 - `risk.py`        risk layer, separate from any strategy and able to override it: position cap 15%, optional group
                    caps, sell-off rule (QQQ < 200d average -> 50% gross), 25% drawdown kill switch with manual reset.
                    Defaults chosen in advance, not tuned
@@ -39,6 +42,9 @@ Planned flow: data -> signal -> risk checks -> orders -> logging. The signal and
 - Wider universe: `us_universe.refresh_listings()`, then `us_universe.download_ohlcv(load_listings()["symbol"])`
   (28 minutes for 5,002 symbols on 2026-12-03, 356 MB; resumable; `refresh=True` re-downloads everything). Loading the
   whole cache with `load_liquidity_inputs` takes about a minute
+
+- EDGAR data: `python analysis/edgar_download.py` (resumable; needs `SEC_USER_AGENT="name email"`, which the user sets),
+  then `python analysis/edgar_coverage.py`
 
 ## Non-negotiable rules
 
@@ -89,11 +95,12 @@ re-tested with delisted companies; paper-trade 3 months and 50 trades before any
   are provisional (research standard item 9).
 - Open bugs in the kept code: `AUDIT-OPEN.md`.
 
-## Status (2026-12-08)
+## Status (2026-12-09)
 
 - The old strategies were removed (see `DECISIONS.md`). No idea has been tested yet; nothing runs daily.
 - The old strategies' paper positions were closed by the user (their report, 2026-12-08).
-- Next: EDGAR data with idea 1.
+- EDGAR data loader built (`edgar.py`, #45); covers about 80% of liquid stocks from 2009 (gaps: delisted companies, foreign filers, reorganized companies' old CIKs). Surprise for idea 1 is measured by price reaction.
+- Next: define small/mid cap, then idea 1's research script.
 - Repo: github.com/karimitaniii/claude-trader (public on purpose, `main`: commit nothing sensitive).
 
 ## Setup on the user's Mac
