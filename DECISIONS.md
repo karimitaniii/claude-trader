@@ -74,9 +74,9 @@ small.
 
 | Date | Idea | Variant (hypothesis, parameters, pass rule) | Result |
 |---|---|---|---|
-| 2026-12-12 | 1 (earnings drift) | V1, written out below | **FAIL** (provisional: no delisted companies). Alpha -8.21% a year, t -2.76; deflated Sharpe 0.753; 1457 trades (the only item passed); 0 of 3 sub-periods positive; -13.96% at double costs. CAGR 2.07% vs QQQ 17.69%, worst drop -54.5% |
-| 2026-12-12 | 1 | Diagnostic only, not a candidate: V1 with zero costs | Alpha -2.37% a year, t -0.80, CAGR 8.22%: fails before costs too |
-| 2026-12-12 | 1 | Comparison only, not a candidate: V1 with `risk.py` limits | Alpha -2.42% a year, t -1.11, 259 trades, worst drop -27.9%; kill switch fired 2011-08-04 and it stayed in cash. A first run sized its trims from the order day's close (found in review, fixed): alpha -2.40% then |
+| 2026-12-12 | 1 (earnings drift) | V1, written out below | **FAIL** (provisional: no delisted companies). Alpha -8.29% a year, t -2.79; deflated Sharpe 0.753; 1457 trades (the only item passed); 0 of 3 sub-periods positive; -14.05% at double costs. CAGR 2.07% vs QQQ 18.05%, worst drop -54.5%. Before the first session was counted (found in review, fixed): alpha -8.21%, t -2.76, QQQ 17.69% |
+| 2026-12-12 | 1 | Diagnostic only, not a candidate: V1 with zero costs | Alpha -2.46% a year, t -0.83, CAGR 8.21%: fails before costs too |
+| 2026-12-12 | 1 | Comparison only, not a candidate: V1 with `risk.py` limits | Alpha -2.44% a year, t -1.12, 259 trades, worst drop -27.9%; kill switch fired 2011-08-04 and it stayed in cash. A first run sized its trims from the order day's close (found in review, fixed): alpha -2.40% then |
 
 ### Idea 1, V1 (written 2026-12-12, before any run)
 
@@ -119,3 +119,5 @@ Chosen by Claude while writing the script, not put to the user:
 - Data errors, found when a first run crashed before giving any result: a series with any adjusted close at or below
   zero is dropped whole (AVZO, CBIO, DEC, NFE, VATE; this uses later data to reject a series), and a Low at or below
   zero is treated as missing.
+- No volatility estimate means no buy (no such signal occurred); a sale uses the last estimate there is.
+- Returns, CAGR and the worst drop are measured from the starting cash, so the first session is counted.

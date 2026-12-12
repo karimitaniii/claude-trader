@@ -169,13 +169,13 @@ def simulate(market: Market, picked: pd.DataFrame, qqq: pd.Series, rf: pd.Series
     cash = START_EQUITY
     held: dict[str, dict] = {}  # symbol -> shares, cik, exit_day, paid, trade
     trades: list[dict] = []
-    skipped = {"already_held": 0, "no_free_place": 0, "no_close": 0, "no_cash": 0, "kill_switch": 0}
+    skipped = {"already_held": 0, "no_free_place": 0, "no_close": 0, "no_estimate": 0, "no_cash": 0, "kill_switch": 0}
     equity = []
     killed_on = None
     liquidate = False
 
     def cost_rate(order: float, d: int, j: int, selling: bool) -> float:
-        rate = half[d, j] + IMPACT_COEFFICIENT * np.nan_to_num(vol[d, j]) * math.sqrt(order / adv[d, j])
+        rate = half[d, j] + IMPACT_COEFFICIENT * vol[d, j] * math.sqrt(order / adv[d, j])
         if selling:
             rate += SEC_FEE_RATE + TAF_USD_PER_SHARE / raw[d, j]
         return rate * cost_multiplier
@@ -186,7 +186,7 @@ def simulate(market: Market, picked: pd.DataFrame, qqq: pd.Series, rf: pd.Series
         j = column[symbol]
         value = shares * close[i, j]
         known = i - 1
-        while not (adv[known, j] > 0 and np.isfinite(raw[known, j])):
+        while not (adv[known, j] > 0 and np.isfinite(raw[known, j]) and np.isfinite(vol[known, j])):
             known -= 1  # a data gap or no volume for a whole window: use the last estimate there is
         proceeds = value * (1 - cost_rate(value, known, j, selling=True))
         cash += proceeds
@@ -222,6 +222,8 @@ def simulate(market: Market, picked: pd.DataFrame, qqq: pd.Series, rf: pd.Series
                 skipped["no_free_place"] += 1
             elif not np.isfinite(close[i, column[symbol]]):
                 skipped["no_close"] += 1
+            elif not np.isfinite(vol[i - 1, column[symbol]]):
+                skipped["no_estimate"] += 1  # no volatility means no impact cost, so no order
             else:
                 j = column[symbol]
                 buys.append((cik, symbol, min(POSITION_WEIGHT * value, MAX_ADV_SHARE * adv[i - 1, j])))
@@ -231,14 +233,17 @@ def simulate(market: Market, picked: pd.DataFrame, qqq: pd.Series, rf: pd.Series
             wanted = {s: p["shares"] * marks[i - 1, column[s]] / value_before for s, p in held.items()}
             stuck = {s: wanted[s] for s in wanted if not np.isfinite(close[i, column[s]])}
             wanted.update({s: 0.0 for s in stuck})
-            wanted.update({symbol: amount / value for _, symbol, amount in buys})
+            # previous-close equity as for the holdings; only an order held down by the ADV cap depends on it
+            requested = {symbol: min(POSITION_WEIGHT, MAX_ADV_SHARE * adv[i - 1, column[symbol]] / value_before)
+                         for _, symbol, _ in buys}
+            wanted.update(requested)
             names = pd.Series(wanted, dtype=float)
             allowed, _ = apply_limits(names, pd.Series("all", index=names.index), limits, bool(trend[i - 1]),
                                       pd.Series(stuck, dtype=float))
             for symbol in list(held):
                 if symbol not in stuck and allowed[symbol] < wanted[symbol] - 1e-9:
                     sell(symbol, i, held[symbol]["shares"] * (1 - allowed[symbol] / wanted[symbol]))
-            buys = [(cik, symbol, allowed[symbol] * value) for cik, symbol, _ in buys]
+            buys = [(cik, symbol, amount * allowed[symbol] / requested[symbol]) for cik, symbol, amount in buys]
 
         for cik, symbol, amount in buys:
             j = column[symbol]
@@ -276,21 +281,22 @@ def deflated_sharpe(excess: pd.Series) -> float:
 
 
 def evaluate(result: Result, qqq: pd.Series, rf: pd.Series, factors: pd.DataFrame) -> dict:
-    returns = (result.equity / result.equity.shift(1) - 1).iloc[1:]
+    # from the starting cash, so that the first session's costs count
+    returns = result.equity / result.equity.shift(1, fill_value=START_EQUITY) - 1
     daily_rf = rf.reindex(result.equity.index).ffill().fillna(0)
     bench = (qqq / qqq.shift(1) - 1).reindex(returns.index)
     fit = alpha_regression(returns, bench, daily_rf.reindex(returns.index), factors)
     thirds = [alpha_regression(returns.iloc[part], bench, daily_rf, factors)
               for part in np.array_split(np.arange(len(returns)), 3)]
     years = len(returns) / 252
-    drawdown = result.equity / result.equity.cummax() - 1
+    drawdown = result.equity / result.equity.cummax().clip(lower=START_EQUITY) - 1
     closed = result.trades.dropna(subset=["net_return"])
     return {
         "fit": fit,
         "thirds": thirds,
         "dsr": deflated_sharpe(returns - daily_rf.reindex(returns.index)),
         "trades": len(result.trades),
-        "cagr": (result.equity.iloc[-1] / result.equity.iloc[0]) ** (1 / years) - 1,
+        "cagr": (result.equity.iloc[-1] / START_EQUITY) ** (1 / years) - 1,
         "qqq_cagr": float((1 + bench).prod() ** (1 / years) - 1),
         "max_drawdown": float(drawdown.min()),
         "mean_trade": float(closed["net_return"].mean()),

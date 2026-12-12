@@ -151,3 +151,50 @@ def test_the_risk_layer_sizes_its_trims_from_the_previous_close():
     weight_before = shares_bought * 400 / base.equity[SESSIONS[29]]
     fraction_sold = extra / 3600 / 0.999 / shares_bought
     assert fraction_sold == pytest.approx(1 - limits.max_position / weight_before, rel=0.01)
+
+
+def test_no_buy_without_a_volatility_estimate_to_price_the_impact():
+    market = flat_market()
+    market.volatility.iloc[10, 0] = np.nan  # the session before the order
+    result = run(market, picks((1, "A", 10, 0.2), (2, "B", 10, 0.1)))
+    assert result.trades["symbol"].tolist() == ["B"]
+    assert result.skipped["no_estimate"] == 1
+
+
+def test_a_sale_without_a_volatility_estimate_uses_the_last_one():
+    market = flat_market()
+    market.volatility.iloc[:] = 0.02
+    base = run(market, picks((1, "A", 10, 0.2)))
+    market.volatility.iloc[50, 0] = np.nan  # the session before the exit
+    result = run(market, picks((1, "A", 10, 0.2)))
+    assert result.trades.iloc[0]["proceeds"] == pytest.approx(base.trades.iloc[0]["proceeds"])
+
+
+def test_whether_the_risk_layer_trims_does_not_depend_on_todays_equity():
+    market = flat_market(adv=5e6)
+    market.adv.loc[:, "B"] = 30_000.0  # B's order is held to $300, so its weight depends on the equity it is divided by
+    limits = RiskLimits(max_position=1.0, selloff_gross=0.0795, kill_drawdown=1.0, trend_window=5)
+    picked = picks((1, "A", 10, 0.2), (2, "B", 29, 0.2))
+    falling = QQQ.copy()
+    falling.iloc[25:] = np.linspace(90.0, 50.0, len(SESSIONS) - 25)  # below trend: gross is capped at 7.95%, just under A's 5% plus B's 3%
+    trimmed = []
+    for price_today in (100.0, 160.0):
+        close = market.close.copy()
+        close.iloc[30, 0] = price_today
+        # the data ends on the order day, before A's exit, so any proceeds of A come from a trim
+        shortened = drift.Market(**{name: frame.iloc[:31] for name, frame in {**vars(market), "close": close}.items()})
+        result = drift.simulate(shortened, picked, falling, NO_INTEREST, start="2010-01-04", limits=limits)
+        trimmed.append(result.trades.iloc[0]["proceeds"] > 0)
+    assert trimmed == [True, True]
+
+
+def test_costs_on_the_first_session_count_against_the_return():
+    result = drift.simulate(flat_market(), picks((1, "A", 10, 0.2)), QQQ, NO_INTEREST, start=str(SESSIONS[11].date()))
+    rng = np.random.default_rng(3)
+    factors = pd.DataFrame(rng.normal(0, 0.01, (len(SESSIONS), 7)), index=SESSIONS,
+                           columns=["Mkt-RF", "SMB", "HML", "RMW", "CMA", "Mom", "RF"])
+    qqq = pd.Series(100 * np.cumprod(1 + rng.normal(0, 0.01, len(SESSIONS))), index=SESSIONS)
+    stats = drift.evaluate(result, qqq, NO_INTEREST, factors)
+    assert stats["fit"].start == SESSIONS[11]
+    years = len(result.equity) / 252
+    assert stats["cagr"] == pytest.approx((result.equity.iloc[-1] / drift.START_EQUITY) ** (1 / years) - 1)
